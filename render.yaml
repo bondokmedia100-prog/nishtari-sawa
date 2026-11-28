@@ -10,5 +10,27 @@ services:
     envVars:
       - key: DATABASE_URL
         sync: false
+      - key: RESERVATION_TTL_MINUTES
+        value: "15"
+      - key: SEED_DEMO_DATA
+        value: "false"
       - key: JWT_SECRET
         generateValue: true
+      - key: ADMIN_SETUP_TOKEN
+        sync: false
+      - key: WEB_ORIGIN
+        value: https://nishtari-sawa-preview.pages.bu.app
+      - key: WEB_ORIGINS
+        sync: false
+      - key: GOOGLE_CLIENT_IDS
+        sync: false
+      - key: GOOGLE_WEB_CLIENT_ID
+        sync: false
+      - key: APPLE_CLIENT_IDS
+        sync: false
+      - key: APPLE_WEB_CLIENT_ID
+        sync: false
+      - key: N8N_WEBHOOK_URL
+        sync: false
+      - key: N8N_WEBHOOK_SECRET
+        sync: false

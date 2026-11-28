@@ -1,0 +1,37 @@
+services:
+  db:
+    image: postgis/postgis:18-3.6
+    environment:
+      POSTGRES_DB: nishtari
+      POSTGRES_USER: nishtari
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nishtari -d nishtari"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+  api:
+    build: ./server
+    environment:
+      DATABASE_URL: postgres://nishtari:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/nishtari
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      ADMIN_SETUP_TOKEN: ${ADMIN_SETUP_TOKEN:-}
+      RESERVATION_TTL_MINUTES: ${RESERVATION_TTL_MINUTES:-15}
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}
+      WEB_ORIGIN: ${WEB_ORIGIN:-https://nishtari-sawa-preview.pages.bu.app}
+      GOOGLE_CLIENT_IDS: ${GOOGLE_CLIENT_IDS:-}
+      GOOGLE_WEB_CLIENT_ID: ${GOOGLE_WEB_CLIENT_ID:-}
+      APPLE_CLIENT_IDS: ${APPLE_CLIENT_IDS:-}
+      APPLE_WEB_CLIENT_ID: ${APPLE_WEB_CLIENT_ID:-}
+      PORT: 3000
+    ports:
+      - "3000:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+volumes:
+  pgdata:

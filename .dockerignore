@@ -1,0 +1,7 @@
+.git
+.env
+**/.env
+mobile
+*.zip
+**/node_modules
+**/.expo

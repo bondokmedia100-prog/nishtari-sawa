@@ -1,0 +1,18 @@
+{
+  "expo": {
+    "name": "نشتري سوا",
+    "slug": "nishtari-sawa",
+    "scheme": "nishtarisawa",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "plugins": [
+      ["expo-location", { "locationWhenInUsePermission": "بنستخدم موقعك عشان نعرضلك صفقات قريبة منك." }],
+      "expo-secure-store",
+      "expo-notifications"
+    ],
+    "android": { "package": "com.nishtarisawa.app" },
+    "ios": { "bundleIdentifier": "com.nishtarisawa.app", "usesAppleSignIn": true }
+  }
+}

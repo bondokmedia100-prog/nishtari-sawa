@@ -1,0 +1,6 @@
+.env
+mobile/.env
+mobile/node_modules/
+mobile/.expo/
+server/node_modules/
+*.log
