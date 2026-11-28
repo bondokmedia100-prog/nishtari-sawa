@@ -1,5 +1,6 @@
 import Fastify from "fastify"
 import pg from "pg"
+import { readFileSync } from "node:fs"
 import { randomBytes, timingSafeEqual } from "node:crypto"
 import { hashPassword, issueToken, publicUser, requireRole, verifyPassword, verifyToken } from "./auth.mjs"
 import { DealRepository } from "./deal-repository.mjs"
@@ -25,11 +26,18 @@ const googleWebClientId = process.env.GOOGLE_WEB_CLIENT_ID ?? ""
 const appleWebClientId = process.env.APPLE_WEB_CLIENT_ID ?? ""
 const n8nWebhookUrl = process.env.N8N_WEBHOOK_URL ?? ""
 const n8nWebhookSecret = process.env.N8N_WEBHOOK_SECRET ?? ""
-const manualPaymentPhone = process.env.MANUAL_PAYMENT_PHONE ?? "01018040600"
-const manualPaymentMethods = [
-  { id: "vodafone_cash", name: "فودافون كاش", label: "فودافون كاش", accountNumber: manualPaymentPhone },
-  { id: "instapay", name: "إنستا باي", label: "إنستا باي", accountNumber: manualPaymentPhone },
-]
+const defaultManualPaymentPhone = process.env.MANUAL_PAYMENT_PHONE ?? "01018040600"
+async function currentManualPaymentPhone() {
+  const { rows } = await pool.query("SELECT manual_phone FROM payment_settings WHERE id = true")
+  return rows[0]?.manual_phone || defaultManualPaymentPhone
+}
+async function manualPaymentMethodsNow() {
+  const accountNumber = await currentManualPaymentPhone()
+  return [
+    { id: "vodafone_cash", name: "فودافون كاش", label: "فودافون كاش", accountNumber },
+    { id: "instapay", name: "إنستا باي", label: "إنستا باي", accountNumber },
+  ]
+}
 
 if (!jwtSecret || jwtSecret.length < 32) throw new Error("JWT_SECRET must contain at least 32 characters")
 if (adminSetupToken && adminSetupToken.length < 32) throw new Error("ADMIN_SETUP_TOKEN must contain at least 32 characters")
@@ -67,7 +75,10 @@ app.addHook("onRequest", async (request, reply) => {
   }
 })
 
-app.get("/", async (_request, reply) => reply.send({
+const webIndex = readFileSync(new URL("../web/index.html", import.meta.url), "utf8")
+app.get("/", async (_request, reply) => reply.header("Content-Type", "text/html; charset=utf-8").header("Cache-Control", "no-cache").send(webIndex))
+
+app.get("/api/info", async (_request, reply) => reply.send({
   service: "Nishtari Sawa API",
   status: "ok",
   health: "/health",
@@ -84,7 +95,7 @@ app.get("/api/v1/config", async (_request, reply) => {
     settings: await repository.appSettings(),
     authProviders: publicAuthProviders(),
     programProfile: await repository.programProfile(),
-    payment: { configured: true, methods: manualPaymentMethods },
+    payment: { configured: true, methods: await manualPaymentMethodsNow() },
   })
 })
 
@@ -864,6 +875,20 @@ app.patch("/api/v1/admin/integrations/notifications", async (request, reply) => 
 app.get("/api/v1/admin/settings", async (request, reply) => {
   await requireAuthenticated(request, "admin")
   return reply.send({ settings: await repository.appSettings() })
+})
+
+app.get("/api/v1/admin/payment-settings", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  return reply.send({ manualPhone: await currentManualPaymentPhone() })
+})
+
+app.patch("/api/v1/admin/payment-settings", async (request, reply) => {
+  const identity = await requireAuthenticated(request, "admin")
+  const phone = String(request.body?.manualPhone ?? "").replace(/[\s-]/g, "")
+  if (!/^[0-9+]{8,16}$/.test(phone)) return reply.code(400).send({ error: "invalid_payment_phone" })
+  await pool.query("UPDATE payment_settings SET manual_phone = $1, updated_by = $2, updated_at = now() WHERE id = true", [phone, identity.sub])
+  app.log.info({ adminId: identity.sub }, "Admin updated manual payment phone")
+  return reply.send({ manualPhone: phone })
 })
 
 app.get("/api/v1/admin/program-profile", async (request, reply) => {
