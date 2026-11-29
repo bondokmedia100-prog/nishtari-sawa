@@ -141,6 +141,7 @@ app.get("/api/v1/config", async (_request, reply) => {
     settings: await repository.appSettings(),
     authProviders: publicAuthProviders(),
     programProfile: await repository.programProfile(),
+    extra: await (async () => { const e = await repository.programExtra(); return { supportPhone: e.supportPhone, supportHours: e.supportHours, referralDiscountPercent: e.referralDiscountPercent } })(),
     verification: { required: waConfigured() },
     payment: await (async () => { const methods = await manualPaymentMethodsNow(); return { configured: methods.length > 0, methods } })(),
   })
@@ -1020,6 +1021,25 @@ app.patch("/api/v1/admin/payment-settings", async (request, reply) => {
   await pool.query("UPDATE payment_settings SET manual_phone = $1, updated_by = $2, updated_at = now() WHERE id = true", [phone, identity.sub])
   app.log.info({ adminId: identity.sub }, "Admin updated manual payment phone")
   return reply.send({ manualPhone: phone })
+})
+
+app.get("/api/v1/admin/program-extra", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  return reply.send({ extra: await repository.programExtra() })
+})
+
+app.patch("/api/v1/admin/program-extra", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  const cur = await repository.programExtra(), b = request.body ?? {}
+  const phone = b.supportPhone === undefined ? cur.supportPhone : (String(b.supportPhone ?? "").replace(/[\s().-]/g, "") || null)
+  const hours = b.supportHours === undefined ? cur.supportHours : (String(b.supportHours ?? "").trim() || null)
+  const pct = b.referralDiscountPercent === undefined ? cur.referralDiscountPercent : Number(b.referralDiscountPercent)
+  const reward = b.referralRewardEgp === undefined ? cur.referralRewardEgp : Number(b.referralRewardEgp)
+  if ((phone !== null && !/^[0-9+]{8,16}$/.test(phone)) || (hours !== null && hours.length > 80) ||
+      !Number.isInteger(pct) || pct < 0 || pct > 60 || !Number.isInteger(reward) || reward < 0 || reward > 1000) {
+    return reply.code(400).send({ error: "invalid_program_extra" })
+  }
+  return reply.send({ extra: await repository.updateProgramExtra({ supportPhone: phone, supportHours: hours, referralDiscountPercent: pct, referralRewardEgp: reward }) })
 })
 
 app.get("/api/v1/admin/program-profile", async (request, reply) => {

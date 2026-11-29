@@ -25,6 +25,7 @@ function createJoinPool({ committed = 0, stock = 20, existing = [], replay = nul
         reservation_expires_at: new Date(Date.now() + 15 * 60_000),
       }], rowCount: 1 }
       if (sql.includes("INSERT INTO payments")) return { rows: [], rowCount: 1 }
+      if (sql.includes("FROM program_extra")) return { rows: [] }
       throw new Error(`Unexpected query: ${sql}`)
     },
     release() {},
@@ -102,6 +103,7 @@ test("receipt submission stores proof and extends the review reservation", async
         payment_method: "vodafone_cash", submitted_at: new Date(),
       }] }
       if (sql.includes("UPDATE deal_memberships SET reservation_expires_at")) return { rows: [], rowCount: 1 }
+      if (sql.includes("FROM program_extra")) return { rows: [] }
       throw new Error(`Unexpected query: ${sql}`)
     },
     release() {},
@@ -132,7 +134,9 @@ test("admin approval marks payment paid before releasing the order to the seller
       if (sql.includes("SELECT id, full_name, phone, whatsapp_opt_in")) return { rows: [] }
       if (sql.includes("SELECT sp.user_id FROM deal_memberships")) return { rows: [] }
       if (sql.includes("SELECT d.id AS deal_id, d.moq")) return { rows: [] }
+      if (sql.includes("referral_partner_id, referral_discount_minor FROM")) return { rows: [] }
       if (sql.includes("INSERT INTO notification_outbox")) return { rows: [], rowCount: 0 }
+      if (sql.includes("FROM program_extra")) return { rows: [] }
       throw new Error(`Unexpected query: ${sql}`)
     },
     release() {},
@@ -164,7 +168,9 @@ test("admin rejection leaves the order pending and stores a correction note", as
       if (sql.includes("SELECT id, full_name, phone, whatsapp_opt_in")) return { rows: [] }
       if (sql.includes("SELECT sp.user_id FROM deal_memberships")) return { rows: [] }
       if (sql.includes("SELECT d.id AS deal_id, d.moq")) return { rows: [] }
+      if (sql.includes("referral_partner_id, referral_discount_minor FROM")) return { rows: [] }
       if (sql.includes("INSERT INTO notification_outbox")) return { rows: [], rowCount: 0 }
+      if (sql.includes("FROM program_extra")) return { rows: [] }
       throw new Error(`Unexpected query: ${sql}`)
     },
     release() {},
@@ -189,6 +195,7 @@ test("expired reservations are cancelled and their benefits released atomically"
       if (sql.includes("UPDATE payments")) return { rows: [], rowCount: 1 }
       if (sql.includes("UPDATE coupon_redemptions")) return { rows: [], rowCount: 1 }
       if (sql.includes("UPDATE loyalty_ledger")) return { rows: [], rowCount: 1 }
+      if (sql.includes("FROM program_extra")) return { rows: [] }
       throw new Error(`Unexpected query: ${sql}`)
     },
     release() {},
@@ -214,6 +221,7 @@ test("inventory cannot be reduced below reserved orders", async () => {
       if (sql.includes("UPDATE deals")) {
         return { rows: [{ id: dealId, stock_quantity: 30, max_quantity: null, accepts_shipping: false, accepts_pickup: true }] }
       }
+      if (sql.includes("FROM program_extra")) return { rows: [] }
       throw new Error(`Unexpected query: ${sql}`)
     },
     release() {},
@@ -244,6 +252,7 @@ test("shipping cannot be marked as dispatched without tracking details", async (
       }
       if (sql.includes("SELECT id, full_name, phone, whatsapp_opt_in")) return { rows: [{ id: buyerId, full_name: "Test Buyer", phone: null, whatsapp_opt_in: false }] }
       if (sql.includes("INSERT INTO notification_outbox")) return { rows: [], rowCount: 0 }
+      if (sql.includes("FROM program_extra")) return { rows: [] }
       throw new Error(`Unexpected query: ${sql}`)
     },
     release() {},
@@ -281,6 +290,7 @@ test("fulfillment distinguishes missing payment setup from other unpaid orders",
           fulfillment_status: "not_started",
         }] }
       }
+      if (sql.includes("FROM program_extra")) return { rows: [] }
       throw new Error(`Unexpected query: ${sql}`)
     },
     release() {},
@@ -308,6 +318,7 @@ test("fulfillment cannot move backwards", async () => {
       if (sql.includes("SELECT m.id, m.status AS order_status")) {
         return { rows: [{ id: "66000000-0000-4000-8000-000000000003", order_status: "held", payment_status: "paid", fulfillment_method: "merchant_shipping", fulfillment_status: "shipped" }] }
       }
+      if (sql.includes("FROM program_extra")) return { rows: [] }
       throw new Error(`Unexpected query: ${sql}`)
     },
     release() {},
@@ -331,6 +342,7 @@ test("admin cancellation rejects progressed orders and preserves fulfillment his
         return cancellations === 1 ? { rows: [], rowCount: 0 } : { rows: [{ id: "66000000-0000-4000-8000-000000000004", status: "cancelled" }], rowCount: 1 }
       }
       if (sql.includes("UPDATE payments") || sql.includes("UPDATE coupon_redemptions") || sql.includes("UPDATE loyalty_ledger")) return { rows: [], rowCount: 1 }
+      if (sql.includes("FROM program_extra")) return { rows: [] }
       throw new Error(`Unexpected query: ${sql}`)
     },
     release() {},
@@ -363,6 +375,7 @@ test("a new offer keeps its pickup point without moving the seller's existing of
       if (sql.includes("INSERT INTO deals")) {
         return { rows: [{ id: dealId, ends_at: new Date("2030-01-01T00:00:00Z"), status: "draft", created_at: new Date() }] }
       }
+      if (sql.includes("FROM program_extra")) return { rows: [] }
       throw new Error(`Unexpected query: ${sql}`)
     },
     release() {},

@@ -9,8 +9,8 @@
 <link rel="apple-touch-icon" href="/icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<title>نشتري سوا | سوق الحي الجماعي</title>
-<meta name="description" content="اشترِ مع جيرانك: الكمية تكبر والسعر يصغر.">
+<title>نشتري سوا | اشتري قطاعي بسعر الجملة</title>
+<meta name="description" content="نشتري سوا، نوفر سوا. اشتري قطاعي بسعر الجملة.">
 <style>
 :root{--pine:#173e31;--pine2:#1f5642;--sand:#f8f7f2;--ink:#1c2420;--mut:#66726b;--line:#e3e0d5;--gold:#d99a2b;--red:#b3392f;--ok:#1d7a4d}
 *{box-sizing:border-box}body{margin:0;font-family:"Segoe UI",Tahoma,"Noto Naskh Arabic",Arial,sans-serif;background:var(--sand);color:var(--ink);line-height:1.6}
@@ -37,6 +37,11 @@ label{display:block;font-size:.88rem;color:var(--mut);margin:10px 0 3px}input,se
 table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden}th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:start;font-size:.92rem;vertical-align:top}th{background:#f1efe6}
 .modal-bg{position:fixed;inset:0;background:#0007;display:grid;place-items:center;z-index:20;padding:12px}.modal{background:#fff;border-radius:16px;padding:20px;max-width:480px;width:100%;max-height:92vh;overflow:auto}
 #toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#222;color:#fff;padding:10px 18px;border-radius:10px;z-index:30;display:none;max-width:90vw}
+.tap{animation:tap .28s ease}@keyframes tap{0%{transform:scale(1)}40%{transform:scale(.95)}100%{transform:scale(1)}}
+.btn,nav button,.tabs button,.card{transition:transform .15s ease,box-shadow .2s ease}.btn:hover,.card:hover{box-shadow:0 6px 18px #173e3126}.btn:active{transform:scale(.96)}
+.mark{transition:transform .5s ease}.brand:hover .mark{transform:scale(1.12)}
+.rip{position:fixed;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;background:#d99a2b66;pointer-events:none;animation:rip .5s ease-out forwards;z-index:40}@keyframes rip{to{transform:scale(5);opacity:0}}
+@media (prefers-reduced-motion:reduce){.tap,.rip{animation:none}}
 .hero{background:linear-gradient(135deg,var(--pine),#2b6b52);color:#fff;border-radius:18px;padding:26px 22px;margin-bottom:18px}.hero h1{font-size:1.9rem}.hero p{color:#dcebe3;max-width:620px}
 .tabs{display:flex;gap:6px;margin:10px 0;flex-wrap:wrap}.tabs button{border:1px solid var(--line);background:#fff;padding:6px 14px;border-radius:99px;cursor:pointer}.tabs button.on{background:var(--pine);color:#fff;border-color:var(--pine)}
 .err{color:var(--red);font-size:.9rem;min-height:1.2em}.muted{color:var(--mut)}
@@ -46,7 +51,8 @@ table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(-
 </head>
 <body>
 <header class="top"><div class="bar">
-  <div class="brand" id="brand"><span class="mark">س</span><span>نشتري سوا</span></div>
+  <div class="brand" id="brand"><span class="mark" style="background:none;width:34px;height:34px"><svg width=34 height=34 xmlns="http://www.w3.org/2000/svg" viewBox="500 100 400 440"><rect x="550" y="225" width="300" height="290" rx="48" fill="#d99a2b"/><path d="M615.4 180.8A90 100 0 0 1 784.6 180.8" fill="none" stroke="#f0c86e" stroke-width="22"/><circle cx="638" cy="352" r="42" fill="#173e31"/><circle cx="762" cy="352" r="42" fill="#173e31"/><path d="M568 490a70 70 0 0 1 140 0Z" fill="#173e31"/><path d="M692 490a70 70 0 0 1 140 0Z" fill="#173e31"/></svg></span><span>نشتري سوا</span></div>
+  <button id="snd" title="الصوت" style="background:transparent;border:0;color:#d8e6df;cursor:pointer;font-size:1.1rem">🔊</button>
   <nav id="nav"></nav><div class="who" id="who"></div>
 </div></header>
 <div id="vbar"></div>
@@ -71,7 +77,7 @@ async function api(path,opt={}){
   if(!r.ok){if(r.status===401&&token){logout(true)}if(b.error==="phone_not_verified"&&me)setTimeout(()=>otpModal(false),50);throw Object.assign(new Error(b.error||("server_"+r.status)),{status:r.status})}
   return b;
 }
-function toast(t){const e=$("#toast");e.textContent=t;e.style.display="block";clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display="none",3800)}
+function toast(t){snd(/^(تم|وصلتنا)/.test(t)?"ok":"tap");const e=$("#toast");e.textContent=t;e.style.display="block";clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display="none",3800)}
 function modal(html){$("#modal").innerHTML=`<div class="modal-bg"><div class="modal">${html}</div></div>`;$("#modal .modal-bg").addEventListener("mousedown",e=>{if(e.target.classList.contains("modal-bg"))closeModal()})}
 function closeModal(){$("#modal").innerHTML=""}
 function role(){return me?.role}
@@ -103,6 +109,13 @@ async function enablePush(ask){
   await api("/api/v1/me/web-push",{method:"POST",body:{subscription:sub.toJSON()}});pushOn=true;if(ask)toast("تم تفعيل الإشعارات");chrome()
 }
 let pushOn=false,pushSynced=false;
+/* sounds: subtle, user-mutable */
+let muted=localStorage.getItem("ns_mute")==="1",actx=null;
+function tone(f,d,v,t0){try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();const o=actx.createOscillator(),g=actx.createGain();o.type="sine";o.frequency.value=f;const t=actx.currentTime+(t0||0);g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(v,t+.01);g.gain.exponentialRampToValueAtTime(.0001,t+d);o.connect(g);g.connect(actx.destination);o.start(t);o.stop(t+d+.02)}catch{}}
+function snd(k){if(muted)return;if(k==="tap")tone(720,.07,.025);else if(k==="ok"){tone(660,.12,.04);tone(990,.18,.04,.09)}else if(k==="err")tone(220,.18,.04)}
+function sndBtn(){const b=$("#snd");if(b){b.textContent=muted?"🔇":"🔊";b.title=muted?"تشغيل الصوت":"كتم الصوت"}}
+document.addEventListener("click",e=>{const el=e.target.closest("button,.card");if(!el)return;if(el.id==="snd"){muted=!muted;localStorage.setItem("ns_mute",muted?"1":"0");sndBtn();if(!muted)snd("tap");return}
+  el.classList.remove("tap");void el.offsetWidth;el.classList.add("tap");const r=document.createElement("i");r.className="rip";r.style.left=e.clientX+"px";r.style.top=e.clientY+"px";document.body.appendChild(r);setTimeout(()=>r.remove(),520);snd("tap")});
 let installEv=null;const isIOS=()=>/iphone|ipad|ipod/i.test(navigator.userAgent),standalone=()=>matchMedia("(display-mode: standalone)").matches||navigator.standalone;
 window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();installEv=e;chrome()});
 window.addEventListener("appinstalled",()=>{installEv=null;chrome();toast("تم تثبيت التطبيق")});
@@ -169,7 +182,7 @@ async function rDeals(){
   const cs=["all",...new Set(deals.map(d=>d.category))];
   const shown=catFilter==="all"?deals:deals.filter(d=>d.category===catFilter);
   const cname=id=>id==="all"?"الكل":(cats.find(c=>c.id===id)?.name||id);
-  $("#app").innerHTML=`${me?"":`<section class="hero"><h1>اشترِ مع جيرانك. الكمية تكبر والسعر يصغر.</h1><p>انضم لصفقة جماعية قريبة منك. لما الكمية المطلوبة تكتمل، البائع يجهّز، وتستلم من نقطة قريبة. لو العرض ما اكتملش، فلوسك ترجع.</p><div class="row"><button class="btn" style="background:var(--gold);color:#222" id="h1">ابدأ الآن</button></div></section>
+  $("#app").innerHTML=`${me?"":`<section class="hero"><h1>اشتري قطاعي بسعر الجملة</h1><p><b>نشتري سوا، نوفر سوا.</b> انضم لصفقة قريبة منك. لما الكمية المطلوبة تكتمل، البائع يجهّز، وتستلم من نقطة قريبة. لو العرض ما اكتملش، فلوسك ترجع.</p><div class="row"><button class="btn" style="background:var(--gold);color:#222" id="h1">ابدأ الآن</button></div></section>
   <div class="how"><div><b>1. اختار</b><br>صفقة قريبة منك.</div><div><b>2. حوّل</b><br>فودافون كاش أو إنستا باي وارفع الإيصال.</div><div><b>3. استلم</b><br>بعد اكتمال الكمية ومراجعة الدفع.</div></div>`}
   <div class="row"><h1>الصفقات القريبة</h1><span class="sp"></span><span class="muted">${esc(loc.label)}</span><button class="btn alt sm" id="gl">استخدم موقعي</button><button class="btn alt sm" id="vm">${dealsMode==="map"?"عرض القائمة":"عرض الخريطة"}</button></div>
   <div class="tabs">${cs.map(c=>`<button data-c="${esc(c)}" class="${catFilter===c?"on":""}">${esc(cname(c))}</button>`).join("")}</div>
@@ -272,8 +285,8 @@ function shrink(file){return new Promise((res,rej)=>{const img=new Image(),u=URL
 function reviewModal(id){modal(`<h2>قيّم الطلب</h2><form id="vf"><label>التقييم</label><select name="r"><option>5</option><option>4</option><option>3</option><option>2</option><option>1</option></select><label>تعليق</label><textarea name="c" rows="3"></textarea><div class="row"><button class="btn">إرسال</button><button type="button" class="btn alt" onclick="closeModal()">إلغاء</button></div></form>`);
   $("#vf").onsubmit=wrap(async e=>{e.preventDefault();await api("/api/v1/me/reviews",{method:"POST",body:{membershipId:id,rating:Number(e.target.r.value),comment:e.target.c.value}});closeModal();toast("شكرًا لتقييمك");render()})}
 async function rSupport(){
-  const t=await api("/api/v1/me/support-tickets");const list=t.tickets||t;
-  $("#app").innerHTML=`<h1>الدعم</h1><div class="panel"><form id="sf"><label>الموضوع</label><input name="s" required minlength="3"><label>الرسالة</label><textarea name="m" rows="3" required minlength="5"></textarea><div class="row" style="margin-top:8px"><button class="btn">إرسال</button></div></form></div>${list.map(x=>`<div class="panel"><b>${esc(x.subject)}</b> <span class="pill">${esc(x.status)}</span><p>${esc(x.message)}</p></div>`).join("")}`;
+  const t=await api("/api/v1/me/support-tickets");const list=t.tickets||t;const sp=cfg.extra?.supportPhone;
+  $("#app").innerHTML=`<h1>الدعم</h1>${sp?`<div class="panel"><b>تواصل معنا مباشرة</b><div class="muted">${esc(cfg.extra.supportHours||"")}</div><div class="row" style="margin-top:8px"><a class="btn" href="tel:${esc(sp)}">📞 ${esc(sp)}</a><a class="btn alt" target="_blank" rel="noopener" href="${waLink(sp)}">واتساب</a></div></div>`:""}<div class="panel"><form id="sf"><label>الموضوع</label><input name="s" required minlength="3"><label>الرسالة</label><textarea name="m" rows="3" required minlength="5"></textarea><div class="row" style="margin-top:8px"><button class="btn">إرسال</button></div></form></div>${list.map(x=>`<div class="panel"><b>${esc(x.subject)}</b> <span class="pill">${esc(x.status)}</span><p>${esc(x.message)}</p></div>`).join("")}`;
   $("#sf").onsubmit=wrap(async e=>{e.preventDefault();await api("/api/v1/me/support-tickets",{method:"POST",body:{subject:e.target.s.value,message:e.target.m.value}});toast("وصلتنا رسالتك");render()});
 }
 /* ---------- seller ---------- */
@@ -336,7 +349,7 @@ async function rAOrders(){
 async function rInvite(){
   const r=await api("/api/v1/me/referral");const url=`${location.origin}/?ref=${r.code}`;
   const text=`جرّب نشتري سوا: نشتري سوا ونوفّر. سجّل بالكود ${r.code} من هنا:\n${url}`;
-  $("#app").innerHTML=`<h1>ادعُ صديقًا</h1><p class="sub">لما صديقك يسجل بكودك ويستلم أول طلب، تاخد نقاط بقيمة ${egp(r.rewardEgp)} تخصمها من طلبك الجاي.</p>
+  $("#app").innerHTML=`<h1>ادعُ صديقًا</h1><p class="sub">لما صديقك يسجل بكودك ويستلم أول طلب، تاخد نقاط بقيمة ${egp(r.rewardEgp)} تخصمها من طلبك الجاي.${cfg.extra?.referralDiscountPercent?` ولو انضمتوا إنتو الاتنين لنفس الصفقة، كل واحد فيكم ياخد خصم ${cfg.extra.referralDiscountPercent}%.`:""}</p>
   <div class="panel"><div class="muted">كودك</div><div class="price" dir="ltr" style="font-size:2rem;letter-spacing:3px">${esc(r.code)}</div>
   <div class="row" style="margin-top:10px"><a class="btn wa" style="text-decoration:none" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(text)}">ابعته على واتساب</a><button class="btn alt" id="cp">نسخ الرابط</button></div></div>
   <div class="stats"><div class="stat"><b>${r.invited}</b>سجلوا بكودك</div><div class="stat"><b>${r.rewarded}</b>أخدت عنهم مكافأة</div></div>`;
@@ -368,9 +381,17 @@ async function rASettings(){
   const list=Array.isArray(settings)?settings:Object.entries(settings).map(([setting_key,enabled])=>({setting_key,enabled}));
   $("#app").innerHTML=`<h1>الإعدادات</h1><div class="panel"><h2 style="margin-top:0">رقم استلام التحويلات</h2>${manualPhone?"":`<p class="err">الرقم غير مضبوط. الانضمام للصفقات ورفع الإيصالات متوقفان حتى تحفظ رقمك.</p>`}<p class="muted">يظهر للمشترين (فودافون كاش وإنستا باي) عند الانضمام وفي صفحة طلباتهم.</p><form id="pf" class="row"><input name="p" dir="ltr" value="${esc(manualPhone||"")}" placeholder="01XXXXXXXXX" style="max-width:240px" required><button class="btn">حفظ الرقم</button></form></div>
   <div class="panel"><h2 style="margin-top:0">إرسال إشعار للجميع</h2><p class="muted">عرض، خصم أو ترويج. يصل لكل من فعّل الإشعارات.</p><form id="bf"><input name="t" placeholder="العنوان" maxlength="60" required><input name="b" placeholder="النص" maxlength="200" required style="margin-top:6px"><button class="btn" style="margin-top:8px">إرسال</button></form></div>
+  <div class="panel"><h2 style="margin-top:0">البرنامج والدعم</h2><form id="xf" class="two">
+  <div><label>رقم الدعم</label><input name="sp" dir="ltr" placeholder="01XXXXXXXXX"></div><div><label>مواعيد الدعم</label><input name="sh" maxlength="80" placeholder="يوميًا 10 ص - 10 م"></div>
+  <div><label>خصم الدعوة % (للاتنين في نفس الصفقة)</label><input name="rp" type="number" min="0" max="60"></div><div><label>مكافأة الدعوة (ج.م نقاط)</label><input name="rw" type="number" min="0" max="1000"></div>
+  <div><label>نقاط الولاء لكل جنيه</label><input name="le" type="number" min="0" max="100"></div><div><label>عدد النقاط = 1 جنيه خصم</label><input name="lp" type="number" min="1"></div>
+  <div style="grid-column:1/-1"><label>الشعار النصي</label><input name="tg" maxlength="120"></div>
+  <div style="grid-column:1/-1"><button class="btn">حفظ</button> <span class="muted">خصم الدعوة 0 = متوقف.</span></div></form></div>
   <div class="panel" id="seedp"></div>
   <div class="panel"><h2 style="margin-top:0">مفاتيح التشغيل</h2>${list.filter(s=>SKEY[s.setting_key]).map(s=>`<label style="color:var(--ink)"><input type="checkbox" data-k="${esc(s.setting_key)}" ${s.enabled?"checked":""} style="width:auto"> ${esc(SKEY[s.setting_key])}</label>`).join("")}</div>`;
   api("/api/v1/admin/seed").then(sd=>{if(!(sd.demo_sellers||sd.tester_accounts))return;$("#seedp").innerHTML=`<h2 style="margin-top:0">البيانات الأولية</h2><p class="muted">${sd.demo_sellers} تاجر و${sd.deals} عرض و${sd.tester_accounts} حساب تجربة. الحذف نهائي ولا يمس أي بيانات حقيقية.</p><button class="btn alt" id="wipe">حذف البيانات الأولية</button>`;$("#wipe").onclick=wrap(async()=>{if(!confirm("حذف كل التجار والعروض والحسابات الأولية نهائيًا؟"))return;const r=await api("/api/v1/admin/seed",{method:"DELETE",body:{}});toast("تم الحذف ("+r.removedUsers+" حساب)");render()})}).catch(()=>{});
+  Promise.all([api("/api/v1/admin/program-extra"),api("/api/v1/admin/program-profile")]).then(([{extra},{programProfile:pp}])=>{const f=$("#xf");if(!f)return;f.sp.value=extra.supportPhone||"";f.sh.value=extra.supportHours||"";f.rp.value=extra.referralDiscountPercent;f.rw.value=extra.referralRewardEgp;f.le.value=pp.loyaltyEarnPointsPerEgp;f.lp.value=pp.loyaltyPointsPerEgp;f.tg.value=pp.brandTagline;
+    f.onsubmit=wrap(async e=>{e.preventDefault();await api("/api/v1/admin/program-extra",{method:"PATCH",body:{supportPhone:f.sp.value,supportHours:f.sh.value,referralDiscountPercent:Number(f.rp.value),referralRewardEgp:Number(f.rw.value)}});await api("/api/v1/admin/program-profile",{method:"PATCH",body:{loyaltyEarnPointsPerEgp:Number(f.le.value),loyaltyPointsPerEgp:Number(f.lp.value),brandTagline:f.tg.value}});cfg=await api("/api/v1/config");toast("تم الحفظ")})}).catch(()=>{});
   $("#bf").onsubmit=wrap(async e=>{e.preventDefault();if(!confirm("إرسال الإشعار الآن؟"))return;const r=await api("/api/v1/admin/broadcast",{method:"POST",body:{title:e.target.t.value,body:e.target.b.value}});toast("تم الإرسال إلى "+r.queued+" مستخدم");e.target.reset()});
   $("#pf").onsubmit=wrap(async e=>{e.preventDefault();await api("/api/v1/admin/payment-settings",{method:"PATCH",body:{manualPhone:e.target.p.value}});cfg=await api("/api/v1/config");toast("تم حفظ الرقم")});
   document.querySelectorAll("[data-k]").forEach(c=>c.onchange=wrap(async()=>{await api("/api/v1/admin/settings",{method:"PATCH",body:{settings:{[c.dataset.k]:c.checked}}});toast("تم الحفظ")}));

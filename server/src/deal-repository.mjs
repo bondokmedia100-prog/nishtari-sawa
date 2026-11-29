@@ -655,7 +655,9 @@ export class DealRepository {
     const { rows: done } = await client.query("SELECT 1 FROM loyalty_ledger WHERE buyer_id = $1 AND note = $2", [referrer, note])
     if (done.length) return
     const { rows: prof } = await client.query("SELECT loyalty_points_per_egp FROM program_profile WHERE singleton = true")
-    const points = 20 * Number(prof[0]?.loyalty_points_per_egp ?? 100)
+    const { rows: extra } = await client.query("SELECT referral_reward_egp FROM program_extra WHERE singleton = true")
+    const points = Number(extra[0]?.referral_reward_egp ?? 20) * Number(prof[0]?.loyalty_points_per_egp ?? 100)
+    if (points <= 0) return
     await client.query(
       `INSERT INTO loyalty_ledger (buyer_id, membership_id, entry_type, points, status, note)
        VALUES ($1, NULL, 'earned', $2, 'confirmed', $3)`,
@@ -1216,6 +1218,21 @@ export class DealRepository {
     )
   }
 
+  async programExtra() {
+    const { rows } = await this.pool.query("SELECT support_phone, support_hours, referral_discount_percent, referral_reward_egp FROM program_extra WHERE singleton = true")
+    const r = rows[0] ?? {}
+    return { supportPhone: r.support_phone ?? null, supportHours: r.support_hours ?? null,
+      referralDiscountPercent: Number(r.referral_discount_percent ?? 0), referralRewardEgp: Number(r.referral_reward_egp ?? 20) }
+  }
+
+  async updateProgramExtra(x) {
+    await this.pool.query(
+      `UPDATE program_extra SET support_phone = $1, support_hours = $2, referral_discount_percent = $3, referral_reward_egp = $4, updated_at = now() WHERE singleton = true`,
+      [x.supportPhone, x.supportHours, x.referralDiscountPercent, x.referralRewardEgp],
+    )
+    return this.programExtra()
+  }
+
   async programProfile() {
     const { rows } = await this.pool.query(
       `SELECT brand_name, brand_tagline, brand_description,
@@ -1622,19 +1639,40 @@ export class DealRepository {
         const pointsPerEgp = Number(profileRows[0]?.loyalty_points_per_egp ?? 100)
         loyaltyDiscountMinor = Math.floor(loyaltyPointsToUse * 100 / pointsPerEgp)
       }
-      if (couponDiscountMinor + loyaltyDiscountMinor >= subtotalMinor) throw httpError(400, "discount_exceeds_order_total")
-      const buyerTotalMinor = subtotalMinor - couponDiscountMinor - loyaltyDiscountMinor
+      let referralDiscountMinor = 0
+      let referralPartnerId = null
+      const { rows: extraRows } = await client.query("SELECT referral_discount_percent FROM program_extra WHERE singleton = true")
+      const referralPercent = Number(extraRows[0]?.referral_discount_percent ?? 0)
+      if (referralPercent > 0) {
+        const { rows: partners } = await client.query(
+          `SELECT x.buyer_id FROM deal_memberships x
+           WHERE x.deal_id = $1 AND x.buyer_id <> $2 AND x.status IN ('pending_payment', 'held', 'handed_over')
+             AND (x.reservation_expires_at IS NULL OR x.reservation_expires_at > now())
+             AND (x.buyer_id = (SELECT referred_by FROM users WHERE id = $2)
+                  OR x.buyer_id IN (SELECT id FROM users WHERE referred_by = $2))
+           LIMIT 1`,
+          [dealId, buyerId],
+        )
+        if (partners[0]) {
+          referralPartnerId = partners[0].buyer_id
+          referralDiscountMinor = Math.max(0, Math.min(Math.floor(subtotalMinor * referralPercent / 100), subtotalMinor - couponDiscountMinor - loyaltyDiscountMinor - 1))
+        }
+      }
+      if (couponDiscountMinor + loyaltyDiscountMinor + referralDiscountMinor >= subtotalMinor) throw httpError(400, "discount_exceeds_order_total")
+      const buyerTotalMinor = subtotalMinor - couponDiscountMinor - loyaltyDiscountMinor - referralDiscountMinor
       const { rows: membershipRows } = await client.query(
         `INSERT INTO deal_memberships (
            deal_id, buyer_id, quantity, unit_price_minor, buyer_total_minor, platform_subsidy_minor,
            coupon_discount_minor, loyalty_points_used, loyalty_discount_minor, status, request_key,
-           request_fingerprint, reservation_expires_at, fulfillment_method, shipping_address
+           request_fingerprint, reservation_expires_at, fulfillment_method, shipping_address,
+           referral_discount_minor, referral_partner_id
          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending_payment', $10, $11,
-                   now() + make_interval(mins => $12), $13, $14)
+                   now() + make_interval(mins => $12), $13, $14, $15, $16)
          RETURNING id, status, reservation_expires_at`,
         [dealId, buyerId, quantity, sellerPriceMinor, buyerTotalMinor, subsidyPerUnit * quantity,
           couponDiscountMinor, loyaltyPointsToUse, loyaltyDiscountMinor, requestKey, fingerprint,
-          this.reservationTtlMinutes, fulfillmentMethod, fulfillmentMethod === "merchant_shipping" ? shippingAddress.trim() : null],
+          this.reservationTtlMinutes, fulfillmentMethod, fulfillmentMethod === "merchant_shipping" ? shippingAddress.trim() : null,
+          referralDiscountMinor, referralPartnerId],
       )
       const membership = membershipRows[0]
       if (coupon && couponDiscountMinor > 0) {
@@ -1767,6 +1805,18 @@ export class DealRepository {
         const sellerRow = (await client.query(
           "SELECT sp.user_id FROM deal_memberships m JOIN deals d ON d.id = m.deal_id JOIN supplier_profiles sp ON sp.id = d.supplier_id WHERE m.id = $1", [membershipId])).rows[0]
         await notifyDealProgress(client, membershipId)
+        const pair = (await client.query("SELECT referral_partner_id, referral_discount_minor FROM deal_memberships WHERE id = $1", [membershipId])).rows[0]
+        if (pair?.referral_partner_id && Number(pair.referral_discount_minor) > 0) {
+          const { rows: prof } = await client.query("SELECT loyalty_points_per_egp FROM program_profile WHERE singleton = true")
+          const points = Math.floor(Number(pair.referral_discount_minor) * Number(prof[0]?.loyalty_points_per_egp ?? 100) / 100)
+          if (points > 0) {
+            await client.query(
+              `INSERT INTO loyalty_ledger (buyer_id, membership_id, entry_type, points, status, note)
+               VALUES ($1, NULL, 'earned', $2, 'confirmed', $3)`,
+              [pair.referral_partner_id, points, `referral_pair:${membershipId}`],
+            )
+          }
+        }
         if (sellerRow) {
           await enqueuePushNotification(client, sellerRow.user_id, "seller.order_paid", {
             title: "طلب جديد مدفوع", body: `${order.name}: تم تأكيد دفع طلب جديد.`, data: { orderId: membershipId },
