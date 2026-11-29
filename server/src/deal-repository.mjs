@@ -1764,6 +1764,13 @@ export class DealRepository {
         await enqueuePushNotification(client, order.buyer_id, "order.payment_approved", {
           title: "تم تأكيد التحويل", body: `${order.name}: تم اعتماد إيصال التحويل.`, data: { orderId: membershipId },
         })
+        const sellerRow = (await client.query(
+          "SELECT sp.user_id FROM deal_memberships m JOIN deals d ON d.id = m.deal_id JOIN supplier_profiles sp ON sp.id = d.supplier_id WHERE m.id = $1", [membershipId])).rows[0]
+        if (sellerRow) {
+          await enqueuePushNotification(client, sellerRow.user_id, "seller.order_paid", {
+            title: "طلب جديد مدفوع", body: `${order.name}: تم تأكيد دفع طلب جديد.`, data: { orderId: membershipId },
+          })
+        }
       } else if (action === "reject") {
         if (typeof note !== "string" || note.trim().length < 3 || note.trim().length > 300) throw httpError(400, "payment_rejection_note_required")
         await client.query(

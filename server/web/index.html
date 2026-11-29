@@ -83,13 +83,26 @@ function navItems(){
   return n;
 }
 function chrome(){
-  $("#nav").innerHTML=navItems().map(([k,t])=>`<button data-v="${k}" class="${view===k?"on":""}">${t}</button>`).join("")+(installEv||isIOS()&&!standalone()?`<button id="inst">تثبيت التطبيق</button>`:"");
+  $("#nav").innerHTML=navItems().map(([k,t])=>`<button data-v="${k}" class="${view===k?"on":""}">${t}</button>`).join("")+(installEv||isIOS()&&!standalone()?`<button id="inst">تثبيت التطبيق</button>`:"")+(me&&role()!=="admin"&&!pushOn&&(!pushOK()||Notification.permission!=="denied")?`<button id="pn">🔔 تفعيل الإشعارات</button>`:"");
+  $("#pn")?.addEventListener("click",()=>enablePush(true).catch(e=>toast(errText(e))));
+  if(me&&!pushSynced&&pushOK()&&Notification.permission==="granted"){pushSynced=true;enablePush(false).catch(()=>{})}
   $("#inst")?.addEventListener("click",installApp);
   $("#who").innerHTML=me?`${esc(me.name)} · <a href="#" id="lo" style="color:#fff">خروج</a>`:`<button class="btn sm alt" id="li">دخول / تسجيل</button>`;
   $("#vbar").innerHTML=me&&cfg.verification?.required&&me.phoneVerified===false?`<div style="background:#fdf1d9;color:#6b4500;text-align:center;padding:8px;font-size:.92rem">رقم واتساب غير مفعّل. <button class="link" id="vb">فعّله الآن</button></div>`:"";
   $("#vb")?.addEventListener("click",()=>otpModal(false));
   $("#lo")?.addEventListener("click",e=>{e.preventDefault();logout()});$("#li")?.addEventListener("click",()=>authModal("login"));
 }
+function b64u(k){const p="=".repeat((4-k.length%4)%4),r=atob((k+p).replace(/-/g,"+").replace(/_/g,"/"));return Uint8Array.from([...r].map(c=>c.charCodeAt(0)))}
+const pushOK=()=>"serviceWorker"in navigator&&"PushManager"in window&&"Notification"in window;
+async function enablePush(ask){
+  if(!pushOK())return toast(isIOS()&&!standalone()?"على الآيفون ثبّت التطبيق من زر المشاركة ثم أضف للشاشة الرئيسية أولًا":"المتصفح لا يدعم الإشعارات");
+  if(ask&&Notification.permission==="default")await Notification.requestPermission();
+  if(Notification.permission!=="granted"){if(ask)toast("الإشعارات مرفوضة من إعدادات المتصفح");return}
+  const reg=await navigator.serviceWorker.ready;let sub=await reg.pushManager.getSubscription();
+  if(!sub){const {publicKey}=await api("/api/v1/push/public-key");sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:b64u(publicKey)})}
+  await api("/api/v1/me/web-push",{method:"POST",body:{subscription:sub.toJSON()}});pushOn=true;if(ask)toast("تم تفعيل الإشعارات");chrome()
+}
+let pushOn=false,pushSynced=false;
 let installEv=null;const isIOS=()=>/iphone|ipad|ipod/i.test(navigator.userAgent),standalone=()=>matchMedia("(display-mode: standalone)").matches||navigator.standalone;
 window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();installEv=e;chrome()});
 window.addEventListener("appinstalled",()=>{installEv=null;chrome();toast("تم تثبيت التطبيق")});
@@ -354,9 +367,11 @@ async function rASettings(){
   const [{manualPhone},{settings}]=await Promise.all([api("/api/v1/admin/payment-settings"),api("/api/v1/admin/settings")]);
   const list=Array.isArray(settings)?settings:Object.entries(settings).map(([setting_key,enabled])=>({setting_key,enabled}));
   $("#app").innerHTML=`<h1>الإعدادات</h1><div class="panel"><h2 style="margin-top:0">رقم استلام التحويلات</h2>${manualPhone?"":`<p class="err">الرقم غير مضبوط. الانضمام للصفقات ورفع الإيصالات متوقفان حتى تحفظ رقمك.</p>`}<p class="muted">يظهر للمشترين (فودافون كاش وإنستا باي) عند الانضمام وفي صفحة طلباتهم.</p><form id="pf" class="row"><input name="p" dir="ltr" value="${esc(manualPhone||"")}" placeholder="01XXXXXXXXX" style="max-width:240px" required><button class="btn">حفظ الرقم</button></form></div>
+  <div class="panel"><h2 style="margin-top:0">إرسال إشعار للجميع</h2><p class="muted">عرض، خصم أو ترويج. يصل لكل من فعّل الإشعارات.</p><form id="bf"><input name="t" placeholder="العنوان" maxlength="60" required><input name="b" placeholder="النص" maxlength="200" required style="margin-top:6px"><button class="btn" style="margin-top:8px">إرسال</button></form></div>
   <div class="panel" id="seedp"></div>
   <div class="panel"><h2 style="margin-top:0">مفاتيح التشغيل</h2>${list.filter(s=>SKEY[s.setting_key]).map(s=>`<label style="color:var(--ink)"><input type="checkbox" data-k="${esc(s.setting_key)}" ${s.enabled?"checked":""} style="width:auto"> ${esc(SKEY[s.setting_key])}</label>`).join("")}</div>`;
   api("/api/v1/admin/seed").then(sd=>{if(!(sd.demo_sellers||sd.tester_accounts))return;$("#seedp").innerHTML=`<h2 style="margin-top:0">البيانات الأولية</h2><p class="muted">${sd.demo_sellers} تاجر و${sd.deals} عرض و${sd.tester_accounts} حساب تجربة. الحذف نهائي ولا يمس أي بيانات حقيقية.</p><button class="btn alt" id="wipe">حذف البيانات الأولية</button>`;$("#wipe").onclick=wrap(async()=>{if(!confirm("حذف كل التجار والعروض والحسابات الأولية نهائيًا؟"))return;const r=await api("/api/v1/admin/seed",{method:"DELETE",body:{}});toast("تم الحذف ("+r.removedUsers+" حساب)");render()})}).catch(()=>{});
+  $("#bf").onsubmit=wrap(async e=>{e.preventDefault();if(!confirm("إرسال الإشعار الآن؟"))return;const r=await api("/api/v1/admin/broadcast",{method:"POST",body:{title:e.target.t.value,body:e.target.b.value}});toast("تم الإرسال إلى "+r.queued+" مستخدم");e.target.reset()});
   $("#pf").onsubmit=wrap(async e=>{e.preventDefault();await api("/api/v1/admin/payment-settings",{method:"PATCH",body:{manualPhone:e.target.p.value}});cfg=await api("/api/v1/config");toast("تم حفظ الرقم")});
   document.querySelectorAll("[data-k]").forEach(c=>c.onchange=wrap(async()=>{await api("/api/v1/admin/settings",{method:"PATCH",body:{settings:{[c.dataset.k]:c.checked}}});toast("تم الحفظ")}));
 }

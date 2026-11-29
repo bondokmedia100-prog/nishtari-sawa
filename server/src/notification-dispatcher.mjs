@@ -1,3 +1,4 @@
+import { sendWebPush } from "./webpush.mjs"
 import { postPublicWebhook } from "./webhook-transport.mjs"
 import { sendWaText, waConfigured } from "./whatsapp.mjs"
 
@@ -147,6 +148,7 @@ async function deliverWebhook(pool, event, webhookConfig, webhookPoster) {
 
 async function deliverPush(pool, event, fetcher) {
   if (!event.user_id) return
+  await sendWebPush(pool, event.user_id, event.payload)
   const { rows } = await pool.query(
     "SELECT id, expo_push_token FROM push_devices WHERE user_id = $1",
     [event.user_id],

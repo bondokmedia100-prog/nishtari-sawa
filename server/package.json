@@ -2,6 +2,13 @@
   "name": "nishtari-sawa-api",
   "private": true,
   "type": "module",
-  "scripts": { "start": "node src/server.mjs", "test": "node --test" },
-  "dependencies": { "fastify": "^5.2.1", "pg": "^8.13.3" }
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "fastify": "^5.2.1",
+    "pg": "^8.13.3",
+    "web-push": "^4.0.0"
+  }
 }

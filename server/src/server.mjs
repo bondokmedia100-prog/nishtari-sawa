@@ -5,6 +5,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto"
 import { hashPassword, issueToken, publicUser, requireRole, verifyPassword, verifyToken } from "./auth.mjs"
 import { DealRepository } from "./deal-repository.mjs"
 import { runMigrations } from "./migrate.mjs"
+import { webPushPublicKey } from "./webpush.mjs"
 import { startNotificationDispatcher } from "./notification-dispatcher.mjs"
 import { enqueueWhatsAppEvent } from "./notifications.mjs"
 import { hashNonce, verifyProviderToken } from "./social-auth.mjs"
@@ -588,6 +589,32 @@ app.delete("/api/v1/me/cart/items/:dealId", async (request, reply) => {
   return reply.send(await repository.removeCartItem(identity.sub, request.params.dealId))
 })
 
+app.get("/api/v1/push/public-key", async (request, reply) => {
+  return reply.send({ publicKey: await webPushPublicKey(pool) })
+})
+
+app.post("/api/v1/me/web-push", async (request, reply) => {
+  const identity = await requireAuthenticated(request, "buyer", "supplier")
+  const sub = request.body?.subscription
+  const endpoint = sub?.endpoint, p256dh = sub?.keys?.p256dh, auth = sub?.keys?.auth
+  if (typeof endpoint !== "string" || !/^https:\/\//.test(endpoint) || endpoint.length > 1000 ||
+      typeof p256dh !== "string" || p256dh.length > 200 || typeof auth !== "string" || auth.length > 100) {
+    return reply.code(400).send({ error: "invalid_push_subscription" })
+  }
+  await pool.query(
+    `INSERT INTO web_push_subscriptions (user_id, endpoint, p256dh, auth) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (endpoint) DO UPDATE SET user_id = EXCLUDED.user_id, p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth`,
+    [identity.sub, endpoint, p256dh, auth],
+  )
+  return reply.code(204).send()
+})
+
+app.delete("/api/v1/me/web-push", async (request, reply) => {
+  const identity = await requireAuthenticated(request, "buyer", "supplier")
+  await pool.query("DELETE FROM web_push_subscriptions WHERE user_id = $1 AND endpoint = $2", [identity.sub, String(request.body?.endpoint ?? "")])
+  return reply.code(204).send()
+})
+
 app.post("/api/v1/me/push-devices", async (request, reply) => {
   const identity = await requireAuthenticated(request, "buyer", "supplier")
   const token = request.body?.token
@@ -1091,6 +1118,21 @@ app.patch("/api/v1/admin/coupons/:couponId", async (request, reply) => {
 app.patch("/api/v1/admin/settings", async (request, reply) => {
   const identity = await requireAuthenticated(request, "admin")
   return reply.send({ settings: await repository.updateAppSettings(request.body?.settings, identity.sub) })
+})
+
+app.post("/api/v1/admin/broadcast", async (request, reply) => {
+  const identity = await requireAuthenticated(request, "admin")
+  const title = String(request.body?.title ?? "").trim()
+  const body = String(request.body?.body ?? "").trim()
+  if (title.length < 2 || title.length > 60 || body.length < 2 || body.length > 200) return reply.code(400).send({ error: "invalid_broadcast" })
+  const { rowCount } = await pool.query(
+    `INSERT INTO notification_outbox (channel, user_id, event_type, payload)
+     SELECT 'push', u.id, 'promo.broadcast', $1::jsonb FROM users u
+     WHERE u.is_active AND u.role IN ('buyer', 'supplier') AND u.seed_tag IS DISTINCT FROM 'demo'
+       AND (EXISTS (SELECT 1 FROM web_push_subscriptions w WHERE w.user_id = u.id) OR EXISTS (SELECT 1 FROM push_devices d WHERE d.user_id = u.id))`,
+    [JSON.stringify({ title, body, data: {} })],
+  )
+  return reply.send({ queued: rowCount, by: identity.sub })
 })
 
 app.get("/api/v1/admin/seed", async (request, reply) => {

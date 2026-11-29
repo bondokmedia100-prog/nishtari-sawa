@@ -31,7 +31,7 @@ export async function enqueuePushNotification(client, userId, eventType, { title
   await client.query(
     `INSERT INTO notification_outbox (channel, user_id, event_type, payload)
      SELECT 'push', $1, $2, $3::jsonb
-     WHERE EXISTS (SELECT 1 FROM push_devices WHERE user_id = $1)`,
+     WHERE EXISTS (SELECT 1 FROM push_devices WHERE user_id = $1) OR EXISTS (SELECT 1 FROM web_push_subscriptions WHERE user_id = $1)`,
     [userId, eventType, JSON.stringify({ title, body, data })],
   )
 }
@@ -63,7 +63,7 @@ export async function enqueuePublishedDeal(client, deal) {
      SELECT 'push', u.id, 'deal.published', $1::jsonb
      FROM users u
      WHERE u.role = 'buyer' AND u.is_active
-       AND EXISTS (SELECT 1 FROM push_devices d WHERE d.user_id = u.id)`,
+       AND (EXISTS (SELECT 1 FROM push_devices d WHERE d.user_id = u.id) OR EXISTS (SELECT 1 FROM web_push_subscriptions w WHERE w.user_id = u.id))`,
     [JSON.stringify({ title: "عرض جديد", body: `${deal.name} متاح الآن ضمن عروض المجموعة.`, data: { dealId: deal.id } })],
   )
 }
