@@ -1,7 +1,7 @@
 import Fastify from "fastify"
 import pg from "pg"
 import { readFileSync } from "node:fs"
-import { randomBytes, timingSafeEqual } from "node:crypto"
+import { randomBytes, randomInt, timingSafeEqual } from "node:crypto"
 import { hashPassword, issueToken, publicUser, requireRole, verifyPassword, verifyToken } from "./auth.mjs"
 import { DealRepository } from "./deal-repository.mjs"
 import { runMigrations } from "./migrate.mjs"
@@ -581,6 +581,64 @@ app.put("/api/v1/admin/slots", async (request, reply) => {
   } catch (e) { await client.query("ROLLBACK"); throw e } finally { client.release() }
   return reply.send({ slots: await slotsList() })
 })
+async function wheelConfig() {
+  const { rows } = await pool.query("SELECT enabled, title, prizes, max_discount_egp, validity_hours FROM wheel_config WHERE singleton = true")
+  const c = rows[0]
+  return { enabled: c.enabled, title: c.title, prizes: c.prizes, maxDiscountEgp: c.max_discount_egp, validityHours: c.validity_hours }
+}
+function wheelPublic(c) {
+  const total = c.prizes.reduce((a, p) => a + p.weight, 0) || 1
+  return { enabled: c.enabled && c.prizes.length > 1, title: c.title, validityHours: c.validityHours, maxDiscountEgp: c.maxDiscountEgp,
+    prizes: c.prizes.map((p) => ({ label: p.label, percent: p.percent, oddsPercent: Math.round(p.weight / total * 1000) / 10 })) }
+}
+app.get("/api/v1/wheel", async (request, reply) => reply.send(wheelPublic(await wheelConfig())))
+app.post("/api/v1/wheel/spin", async (request, reply) => {
+  const cfgW = await wheelConfig()
+  if (!cfgW.enabled || cfgW.prizes.length < 2) return reply.code(403).send({ error: "wheel_disabled" })
+  const raw = String(request.body?.contact ?? "").trim().toLowerCase()
+  let contact = null
+  if (/^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,20}$/.test(raw)) contact = raw
+  else { const d = raw.replace(/[\s-]/g, ""); if (/^(\+?20|0)?1[0125][0-9]{8}$/.test(d)) contact = "ph:" + d.replace(/^(\+?20|0)/, "") }
+  if (!contact) return reply.code(400).send({ error: "invalid_contact" })
+  const ip = String(request.ip ?? "")
+  const { rows: recent } = await pool.query("SELECT count(*)::int AS n FROM wheel_spins WHERE ip = $1 AND created_at > now() - interval '24 hours'", [ip])
+  if (recent[0].n >= 5) return reply.code(429).send({ error: "too_many_spins" })
+  const total = cfgW.prizes.reduce((a, p) => a + p.weight, 0)
+  let pick = randomInt(0, total), index = 0
+  for (const [i, p] of cfgW.prizes.entries()) { if (pick < p.weight) { index = i; break } pick -= p.weight }
+  const prize = cfgW.prizes[index]
+  let code = null, expires = null
+  const client = await pool.connect()
+  try {
+    await client.query("BEGIN")
+    const ins = await client.query("INSERT INTO wheel_spins (contact, ip, prize_label, percent) VALUES ($1,$2,$3,$4) ON CONFLICT (contact) DO NOTHING RETURNING id", [contact, ip, prize.label, prize.percent])
+    if (!ins.rowCount) { await client.query("ROLLBACK"); return reply.code(409).send({ error: "already_spun" }) }
+    if (prize.percent > 0) {
+      code = "WHEEL-" + randomBytes(5).toString("hex").toUpperCase()
+      expires = new Date(Date.now() + cfgW.validityHours * 3600_000)
+      await client.query("INSERT INTO coupons (code, discount_type, value, max_discount_minor, usage_limit, per_user_limit, ends_at) VALUES ($1,'percent',$2,$3,1,1,$4)", [code, prize.percent * 100, cfgW.maxDiscountEgp * 100, expires])
+      await client.query("UPDATE wheel_spins SET coupon_code = $2 WHERE id = $1", [ins.rows[0].id, code])
+    }
+    await client.query("COMMIT")
+  } catch (e) { await client.query("ROLLBACK"); throw e } finally { client.release() }
+  return reply.send({ index, label: prize.label, percent: prize.percent, couponCode: code, expiresAt: expires, maxDiscountEgp: cfgW.maxDiscountEgp })
+})
+app.get("/api/v1/admin/wheel", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  const { rows } = await pool.query("SELECT prize_label, percent, coupon_code, created_at, left(contact, 3) || '***' AS who FROM wheel_spins ORDER BY created_at DESC LIMIT 30")
+  const { rows: cnt } = await pool.query("SELECT count(*)::int AS spins, count(*) FILTER (WHERE percent > 0)::int AS wins FROM wheel_spins")
+  return reply.send({ config: await wheelConfig(), stats: cnt[0], recent: rows })
+})
+app.patch("/api/v1/admin/wheel", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  const b = request.body ?? {}
+  const prizes = (Array.isArray(b.prizes) ? b.prizes : []).slice(0, 12).map((p) => ({ label: String(p?.label ?? "").trim().slice(0, 40), percent: Math.max(0, Math.min(90, Math.floor(Number(p?.percent) || 0))), weight: Math.max(0, Math.min(1000, Math.floor(Number(p?.weight) || 0))) })).filter((p) => p.label && p.weight > 0)
+  if (prizes.length < 2 && b.enabled === true) return reply.code(400).send({ error: "wheel_needs_two_prizes" })
+  await pool.query("UPDATE wheel_config SET enabled = $1, title = $2, prizes = $3::jsonb, max_discount_egp = $4, validity_hours = $5 WHERE singleton = true",
+    [b.enabled === true, String(b.title ?? "عجلة الحظ").trim().slice(0, 40) || "عجلة الحظ", JSON.stringify(prizes), Math.max(1, Math.min(1000, Math.floor(Number(b.maxDiscountEgp) || 30))), Math.max(1, Math.min(720, Math.floor(Number(b.validityHours) || 72)))])
+  return reply.send({ config: await wheelConfig() })
+})
+
 app.get("/api/v1/deals/slots", async (request, reply) => {
   const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Cairo", hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(new Date())
   const now = Number(parts.find((p) => p.type === "hour").value) % 24 * 60 + Number(parts.find((p) => p.type === "minute").value)
