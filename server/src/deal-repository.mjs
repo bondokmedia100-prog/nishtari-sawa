@@ -1,3 +1,4 @@
+import { settleTierCredits, tierPriceFor } from "./features.mjs"
 import { createHash } from "node:crypto"
 import { enqueuePublishedDeal, enqueuePushNotification, notifyDealProgress, enqueueWhatsAppEvent } from "./notifications.mjs"
 import { decryptWebhookSecret } from "./integration-secrets.mjs"
@@ -1667,7 +1668,7 @@ export class DealRepository {
       )
       if (existingRows.length) throw httpError(409, "already_joined")
 
-      const sellerPriceMinor = Number(deal.unit_price_minor)
+      const sellerPriceMinor = await tierPriceFor(client, dealId, deal.unit_price_minor, Number(deal.committed_quantity) + quantity)
       const subsidyPerUnit = deal.subsidies_enabled ? Number(deal.platform_subsidy_minor) : 0
       const subtotalMinor = Math.max(1, sellerPriceMinor - subsidyPerUnit) * quantity
       let couponDiscountMinor = 0
@@ -1887,6 +1888,7 @@ export class DealRepository {
         const sellerRow = (await client.query(
           "SELECT sp.user_id FROM deal_memberships m JOIN deals d ON d.id = m.deal_id JOIN supplier_profiles sp ON sp.id = d.supplier_id WHERE m.id = $1", [membershipId])).rows[0]
         await notifyDealProgress(client, membershipId)
+        await settleTierCredits(client, (await client.query("SELECT deal_id FROM deal_memberships WHERE id = $1", [membershipId])).rows[0].deal_id)
         const pair = (await client.query("SELECT referral_partner_id, referral_discount_minor FROM deal_memberships WHERE id = $1", [membershipId])).rows[0]
         if (pair?.referral_partner_id && Number(pair.referral_discount_minor) > 0) {
           const { rows: prof } = await client.query("SELECT loyalty_points_per_egp FROM program_profile WHERE singleton = true")

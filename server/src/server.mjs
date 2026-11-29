@@ -1,3 +1,4 @@
+import { applyTiers, flag } from "./features.mjs"
 import Fastify from "fastify"
 import pg from "pg"
 import { readFileSync } from "node:fs"
@@ -775,6 +776,58 @@ app.post("/api/v1/admin/orders/:membershipId/message", async (request, reply) =>
   } catch (e) { await client.query("ROLLBACK").catch(() => {}); throw e } finally { client.release() }
 })
 
+const FLAG_KEYS = ["tier_pricing", "share_deal", "cod_lock", "seller_ratings", "telegram_report", "loyalty_tiers", "seller_payouts"]
+app.get("/api/v1/features", async (request, reply) => {
+  const { rows } = await pool.query("SELECT key, enabled, config FROM feature_flags WHERE key IN ('tier_pricing','share_deal','seller_ratings','loyalty_tiers','seller_payouts')")
+  return reply.send({ features: Object.fromEntries(rows.map((r) => [r.key, { enabled: r.enabled, config: r.key === "loyalty_tiers" ? r.config : {} }])) })
+})
+app.get("/api/v1/admin/features", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  const { rows } = await pool.query("SELECT key, enabled, config FROM feature_flags")
+  return reply.send({ features: rows })
+})
+app.patch("/api/v1/admin/features/:key", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  if (!FLAG_KEYS.includes(request.params.key)) return reply.code(404).send({ error: "unknown_feature" })
+  const b = request.body ?? {}
+  const cur = await flag(pool, request.params.key)
+  let config = cur.config
+  if (b.config && typeof b.config === "object") {
+    const c = b.config
+    if (request.params.key === "cod_lock") config = { maxFailed: Math.max(1, Math.min(10, Math.floor(Number(c.maxFailed) || 2))) }
+    else if (request.params.key === "seller_payouts") config = { feePercent: Math.max(0, Math.min(50, Number(c.feePercent) || 0)), minEgp: Math.max(1, Math.min(100000, Math.floor(Number(c.minEgp) || 100))) }
+    else if (request.params.key === "loyalty_tiers") config = { tiers: (Array.isArray(c.tiers) ? c.tiers : []).slice(0, 6).map((t) => ({ name: String(t.name ?? "").slice(0, 30), minPoints: Math.max(0, Math.floor(Number(t.minPoints) || 0)), bonusPercent: Math.max(0, Math.min(50, Number(t.bonusPercent) || 0)) })).filter((t) => t.name).sort((a, b2) => a.minPoints - b2.minPoints) }
+    else if (request.params.key === "telegram_report") config = { chatId: String(c.chatId ?? "").trim().slice(0, 40), hour: Math.max(0, Math.min(23, Math.floor(Number(c.hour) || 21))) }
+  }
+  await pool.query("UPDATE feature_flags SET enabled = $2, config = $3::jsonb WHERE key = $1", [request.params.key, b.enabled === true, JSON.stringify(config)])
+  return reply.send({ ok: true })
+})
+app.get("/api/v1/admin/deals/:dealId/tiers", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  if (!isUuid(request.params.dealId)) return reply.code(400).send({ error: "invalid_id" })
+  const { rows } = await pool.query("SELECT min_qty, unit_price_minor FROM deal_price_tiers WHERE deal_id = $1 ORDER BY min_qty", [request.params.dealId])
+  return reply.send({ tiers: rows.map((r) => ({ minQty: r.min_qty, price: Number(r.unit_price_minor) / 100 })) })
+})
+app.put("/api/v1/admin/deals/:dealId/tiers", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  if (!isUuid(request.params.dealId)) return reply.code(400).send({ error: "invalid_id" })
+  const list = Array.isArray(request.body?.tiers) ? request.body.tiers.slice(0, 6) : []
+  const { rows: d } = await pool.query("SELECT unit_price_minor, moq FROM deals WHERE id = $1", [request.params.dealId])
+  if (!d[0]) return reply.code(404).send({ error: "deal_not_found" })
+  const tiers = list.map((t) => ({ q: Math.floor(Number(t.minQty)), p: Math.round(Number(t.price) * 100) }))
+  if (tiers.some((t) => !(t.q > 1) || !(t.p > 0) || t.p >= Number(d[0].unit_price_minor))) return reply.code(400).send({ error: "tier_must_be_cheaper_than_group_price" })
+  const sorted = [...tiers].sort((a, b2) => a.q - b2.q)
+  for (let i = 1; i < sorted.length; i++) if (sorted[i].p >= sorted[i - 1].p || sorted[i].q === sorted[i - 1].q) return reply.code(400).send({ error: "tiers_must_get_cheaper_with_quantity" })
+  const client = await pool.connect()
+  try {
+    await client.query("BEGIN")
+    await client.query("DELETE FROM deal_price_tiers WHERE deal_id = $1", [request.params.dealId])
+    for (const t of tiers) await client.query("INSERT INTO deal_price_tiers (deal_id, min_qty, unit_price_minor) VALUES ($1,$2,$3)", [request.params.dealId, t.q, t.p])
+    await client.query("COMMIT")
+  } catch (e) { await client.query("ROLLBACK"); throw e } finally { client.release() }
+  return reply.send({ ok: true })
+})
+
 app.get("/api/v1/wheel", async (request, reply) => reply.send(wheelPublic(await wheelConfig())))
 app.post("/api/v1/wheel/spin", async (request, reply) => {
   const cfgW = await wheelConfig()
@@ -855,7 +908,7 @@ app.get("/api/v1/deals/nearby", async (request, reply) => {
   if (!Number.isFinite(radiusKm) || radiusKm < 1 || radiusKm > 5) {
     return reply.code(400).send({ error: "radius_must_be_between_1_and_5_km" })
   }
-  const deals = await repository.nearby({ latitude, longitude, radiusKm })
+  const deals = await applyTiers(pool, await repository.nearby({ latitude, longitude, radiusKm }))
   return reply.send({ deals })
 })
 

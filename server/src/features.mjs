@@ -1,0 +1,66 @@
+export async function flag(db, key) {
+  const { rows } = await db.query("SELECT enabled, config FROM feature_flags WHERE key = $1", [key])
+  return rows[0] ? { enabled: rows[0].enabled, config: rows[0].config } : { enabled: false, config: {} }
+}
+
+export async function tierPriceFor(db, dealId, baseMinor, totalQty) {
+  if (!(await flag(db, "tier_pricing")).enabled) return Number(baseMinor)
+  const { rows } = await db.query(
+    "SELECT unit_price_minor FROM deal_price_tiers WHERE deal_id = $1 AND min_qty <= $2 ORDER BY min_qty DESC LIMIT 1", [dealId, totalQty])
+  return rows[0] ? Math.min(Number(baseMinor), Number(rows[0].unit_price_minor)) : Number(baseMinor)
+}
+
+async function committed(db, ids) {
+  const { rows } = await db.query(
+    `SELECT deal_id, COALESCE(sum(quantity), 0)::int AS q FROM deal_memberships
+     WHERE deal_id = ANY($1) AND (status IN ('held','handed_over') OR (status = 'pending_payment' AND reservation_expires_at > now()))
+     GROUP BY deal_id`, [ids])
+  return new Map(rows.map((r) => [r.deal_id, r.q]))
+}
+
+export async function applyTiers(db, deals) {
+  if (!deals.length || !(await flag(db, "tier_pricing")).enabled) return deals
+  const ids = deals.map((d) => d.id)
+  const { rows } = await db.query("SELECT deal_id, min_qty, unit_price_minor FROM deal_price_tiers WHERE deal_id = ANY($1) ORDER BY min_qty", [ids])
+  if (!rows.length) return deals
+  const joined = await committed(db, ids)
+  return deals.map((d) => {
+    const tiers = rows.filter((r) => r.deal_id === d.id).map((r) => ({ minQty: r.min_qty, price: Number(r.unit_price_minor) / 100 }))
+    if (!tiers.length) return d
+    const q = joined.get(d.id) ?? 0
+    const reached = tiers.filter((t) => t.minQty <= q).pop()
+    const next = tiers.find((t) => t.minQty > q) ?? null
+    const base = d.price
+    const price = reached ? Math.min(base, reached.price) : base
+    return { ...d, price, baseGroupPrice: base, tiers, joinedQty: q, nextTier: next }
+  })
+}
+
+// Earlier buyers keep paying their join price; when a lower tier is reached they get the difference as loyalty points.
+export async function settleTierCredits(client, dealId) {
+  if (!(await flag(client, "tier_pricing")).enabled) return
+  const { rows: ms } = await client.query(
+    `SELECT m.id, m.buyer_id, m.quantity, m.unit_price_minor, d.unit_price_minor AS base,
+            COALESCE(c.credited_minor, 0) AS credited
+     FROM deal_memberships m JOIN deals d ON d.id = m.deal_id LEFT JOIN tier_credits c ON c.membership_id = m.id
+     WHERE m.deal_id = $1 AND m.status IN ('held','handed_over')`, [dealId])
+  if (!ms.length) return
+  const total = ms.reduce((a, m) => a + m.quantity, 0)
+  const final = await tierPriceFor(client, dealId, ms[0].base, total)
+  const { rows: prof } = await client.query("SELECT loyalty_points_per_egp FROM program_profile WHERE singleton = true")
+  const per = Number(prof[0]?.loyalty_points_per_egp ?? 100)
+  for (const m of ms) {
+    const owed = Math.max(0, (Number(m.unit_price_minor) - final) * m.quantity)
+    const delta = owed - Number(m.credited)
+    if (delta <= 0) continue
+    const points = Math.floor(delta * per / 10000)
+    await client.query(
+      `INSERT INTO tier_credits (membership_id, credited_minor) VALUES ($1, $2)
+       ON CONFLICT (membership_id) DO UPDATE SET credited_minor = tier_credits.credited_minor + EXCLUDED.credited_minor`, [m.id, delta])
+    if (points > 0) {
+      await client.query(
+        `INSERT INTO loyalty_ledger (buyer_id, membership_id, entry_type, points, status, note) VALUES ($1, NULL, 'earned', $2, 'confirmed', $3)`,
+        [m.buyer_id, points, `tier_credit:${m.id}`])
+    }
+  }
+}
