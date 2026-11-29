@@ -1,0 +1,2 @@
+ALTER TYPE user_role ADD VALUE IF NOT EXISTS 'staff';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS staff_permissions TEXT[] NOT NULL DEFAULT '{}';

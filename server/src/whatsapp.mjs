@@ -103,6 +103,7 @@ export function waText(eventType, data) {
     case "order.payment_rejected": return `${head} إيصال التحويل لطلب ${product} محتاج مراجعة${data?.order?.reason ? ": " + data.order.reason : ""}. ارفع إيصال جديد من "طلباتي".`
     case "order.fulfillment_updated": return labels[data?.order?.fulfillmentStatus] ? `${head} طلبك ${product}: ${labels[data.order.fulfillmentStatus]}.` : null
     case "order.refunded": return `${head} العرض (${product}) ما اكتملش وتم رد مبلغك على نفس وسيلة الدفع. لو ما وصلكش كلمنا.`
+    case "staff.message": return data?.text ? `${head} ${String(data.text).slice(0, 500)}` : null
     default: return null
   }
 }

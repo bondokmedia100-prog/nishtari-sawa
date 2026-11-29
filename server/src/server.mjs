@@ -7,7 +7,7 @@ import { DealRepository } from "./deal-repository.mjs"
 import { runMigrations } from "./migrate.mjs"
 import { webPushPublicKey } from "./webpush.mjs"
 import { startNotificationDispatcher } from "./notification-dispatcher.mjs"
-import { enqueueWhatsAppEvent } from "./notifications.mjs"
+import { enqueuePushNotification, enqueueWhatsAppEvent } from "./notifications.mjs"
 import { hashNonce, verifyProviderToken } from "./social-auth.mjs"
 import { encryptWebhookSecret, isValidWebhookSecret, isValidWebhookUrl } from "./integration-secrets.mjs"
 import { checkPhoneCode, sendPhoneCode, waConfigured } from "./whatsapp.mjs"
@@ -35,7 +35,9 @@ async function currentManualPaymentPhone() {
 }
 async function userOut(row) {
   const { rows } = await pool.query("SELECT phone_verified_at FROM users WHERE id = $1", [row.id])
-  return { ...publicUser(row), phoneVerified: Boolean(rows[0]?.phone_verified_at) }
+  const out = { ...publicUser(row), phoneVerified: Boolean(rows[0]?.phone_verified_at) }
+  if (row.role === "staff") out.permissions = (await pool.query("SELECT staff_permissions FROM users WHERE id = $1", [row.id])).rows[0]?.staff_permissions ?? []
+  return out
 }
 async function requireVerifiedPhone(identity, reply) {
   if (!waConfigured()) return false
@@ -364,7 +366,7 @@ app.post("/api/v1/auth/login", async (request, reply) => {
 app.get("/api/v1/auth/me", async (request, reply) => {
   const identity = authenticated(request)
   const { rows } = await pool.query(
-    "SELECT id, full_name, email, role, phone, whatsapp_opt_in, is_active FROM users WHERE id = $1",
+    "SELECT id, full_name, email, role, phone, whatsapp_opt_in, is_active, staff_permissions FROM users WHERE id = $1",
     [identity.sub],
   )
   if (!rows[0]?.is_active) return reply.code(401).send({ error: "unauthorized" })
@@ -722,6 +724,55 @@ app.patch("/api/v1/admin/flash/:id", async (request, reply) => {
   if (!isUuid(request.params.id)) return reply.code(400).send({ error: "invalid_id" })
   await pool.query("UPDATE flash_offers SET enabled = $2 WHERE id = $1", [request.params.id, request.body?.enabled === true])
   return reply.send({ ok: true })
+})
+
+app.get("/api/v1/admin/staff", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  const { rows } = await pool.query("SELECT id, full_name, email, phone, is_active, staff_permissions, created_at FROM users WHERE role = 'staff' ORDER BY created_at DESC")
+  return reply.send({ staff: rows.map((r) => ({ id: r.id, name: r.full_name, email: r.email, phone: r.phone, isActive: r.is_active, permissions: r.staff_permissions })), allPermissions: STAFF_PERMS })
+})
+app.post("/api/v1/admin/staff", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  const b = request.body ?? {}
+  const name = String(b.name ?? "").trim().slice(0, 80), email = String(b.email ?? "").trim().toLowerCase()
+  const password = String(b.password ?? "")
+  if (!name || !/^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,20}$/.test(email)) return reply.code(400).send({ error: "valid_name_and_email_required" })
+  if (password.length < 12 || password.length > 128) return reply.code(400).send({ error: "password_must_be_12_to_128_characters" })
+  const perms = (Array.isArray(b.permissions) ? b.permissions : []).filter((x) => STAFF_PERMS.includes(x))
+  const credentials = await hashPassword(password)
+  try {
+    const { rows } = await pool.query(
+      "INSERT INTO users (full_name, email, password_salt, password_hash, role, staff_permissions) VALUES ($1,$2,$3,$4,'staff',$5) RETURNING id",
+      [name, email, credentials.salt, credentials.hash, perms])
+    return reply.code(201).send({ id: rows[0].id })
+  } catch (e) { if (e.code === "23505") return reply.code(409).send({ error: "email_already_registered" }); throw e }
+})
+app.patch("/api/v1/admin/staff/:id", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  if (!isUuid(request.params.id)) return reply.code(400).send({ error: "invalid_id" })
+  const b = request.body ?? {}
+  const perms = (Array.isArray(b.permissions) ? b.permissions : []).filter((x) => STAFF_PERMS.includes(x))
+  const { rowCount } = await pool.query("UPDATE users SET staff_permissions = $2, is_active = $3 WHERE id = $1 AND role = 'staff'", [request.params.id, perms, b.isActive !== false])
+  if (!rowCount) return reply.code(404).send({ error: "staff_not_found" })
+  return reply.send({ ok: true })
+})
+app.post("/api/v1/admin/orders/:membershipId/message", async (request, reply) => {
+  const identity = await requirePerm(request, "message_buyers")
+  if (!isUuid(request.params.membershipId)) return reply.code(400).send({ error: "invalid_order_id" })
+  const text = String(request.body?.text ?? "").trim()
+  if (text.length < 2 || text.length > 1000) return reply.code(400).send({ error: "invalid_message" })
+  const client = await pool.connect()
+  try {
+    await client.query("BEGIN")
+    const { rows } = await client.query("SELECT m.buyer_id, p.name FROM deal_memberships m JOIN deals d ON d.id = m.deal_id JOIN products p ON p.id = d.product_id WHERE m.id = $1", [request.params.membershipId])
+    if (!rows[0]) { await client.query("ROLLBACK"); return reply.code(404).send({ error: "order_not_found" }) }
+    await client.query("INSERT INTO support_tickets (user_id, subject, message, status, admin_reply, replied_by, replied_at) VALUES ($1,$2,$3,'in_progress',$4,$5,now())",
+      [rows[0].buyer_id, ("رسالة من فريق الدعم: " + rows[0].name).slice(0, 120), "(رسالة من فريق الدعم)", text, identity.sub])
+    const sent = await enqueueWhatsAppEvent(client, "staff.message", rows[0].buyer_id, { order: { id: request.params.membershipId, productName: rows[0].name }, text })
+    await enqueuePushNotification(client, rows[0].buyer_id, "staff.message", { title: "رسالة من فريق الدعم", body: text.slice(0, 120), data: { orderId: request.params.membershipId } })
+    await client.query("COMMIT")
+    return reply.send({ ok: true, whatsapp: sent })
+  } catch (e) { await client.query("ROLLBACK").catch(() => {}); throw e } finally { client.release() }
 })
 
 app.get("/api/v1/wheel", async (request, reply) => reply.send(wheelPublic(await wheelConfig())))
@@ -1100,7 +1151,7 @@ app.get("/api/v1/admin/dashboard", async (request, reply) => {
 })
 
 app.get("/api/v1/admin/support-tickets", async (request, reply) => {
-  await requireAuthenticated(request, "admin")
+  await requirePerm(request, "support_chat")
   const limit = Number(request.query.limit ?? 100)
   const offset = Number(request.query.offset ?? 0)
   if (!Number.isInteger(limit) || limit < 1 || limit > 200 || !Number.isInteger(offset) || offset < 0 || offset > 10_000) {
@@ -1110,7 +1161,7 @@ app.get("/api/v1/admin/support-tickets", async (request, reply) => {
 })
 
 app.patch("/api/v1/admin/support-tickets/:ticketId", async (request, reply) => {
-  const identity = await requireAuthenticated(request, "admin")
+  const identity = await requirePerm(request, "support_chat")
   if (!isUuid(request.params.ticketId)) return reply.code(400).send({ error: "invalid_ticket_id" })
   const body = request.body ?? {}
   let status
@@ -1137,7 +1188,7 @@ app.get("/api/v1/admin/sellers/:userId", async (request, reply) => {
 })
 
 app.get("/api/v1/admin/orders", async (request, reply) => {
-  await requireAuthenticated(request, "admin")
+  await requirePerm(request, "orders_view")
   const limit = Number(request.query.limit ?? 100)
   const offset = Number(request.query.offset ?? 0)
   if (!Number.isInteger(limit) || limit < 1 || limit > 200 || !Number.isInteger(offset) || offset < 0 || offset > 10_000) {
@@ -1147,7 +1198,7 @@ app.get("/api/v1/admin/orders", async (request, reply) => {
 })
 
 app.get("/api/v1/admin/payments/pending", async (request, reply) => {
-  await requireAuthenticated(request, "admin")
+  await requirePerm(request, "payments_review")
   const limit = Number(request.query.limit ?? 100)
   const offset = Number(request.query.offset ?? 0)
   if (!Number.isInteger(limit) || limit < 1 || limit > 200 || !Number.isInteger(offset) || offset < 0 || offset > 10_000) {
@@ -1157,7 +1208,7 @@ app.get("/api/v1/admin/payments/pending", async (request, reply) => {
 })
 
 app.get("/api/v1/admin/payments/:membershipId/receipt", async (request, reply) => {
-  await requireAuthenticated(request, "admin")
+  await requirePerm(request, "payments_review")
   if (!isUuid(request.params.membershipId)) return reply.code(400).send({ error: "invalid_order_id" })
   const receipt = await repository.adminPaymentReceipt(request.params.membershipId)
   if (!receipt) return reply.code(404).send({ error: "payment_receipt_not_found" })
@@ -1170,7 +1221,7 @@ app.get("/api/v1/admin/payments/:membershipId/receipt", async (request, reply) =
 })
 
 app.patch("/api/v1/admin/payments/:membershipId", async (request, reply) => {
-  const identity = await requireAuthenticated(request, "admin")
+  const identity = await requirePerm(request, "payments_review")
   if (!isUuid(request.params.membershipId)) return reply.code(400).send({ error: "invalid_order_id" })
   const action = request.body?.action
   if (!["approve", "reject"].includes(action)) return reply.code(400).send({ error: "invalid_payment_review_action" })
@@ -1499,7 +1550,7 @@ app.patch("/api/v1/admin/deals/:dealId/subsidy", async (request, reply) => {
 })
 
 app.patch("/api/v1/admin/orders/:membershipId", async (request, reply) => {
-  await requireAuthenticated(request, "admin")
+  await requirePerm(request, "orders_manage")
   if (!isUuid(request.params.membershipId)) return reply.code(400).send({ error: "invalid_order_id" })
   if (request.body?.action === "cancel") return reply.send(await repository.cancelAdminOrder(request.params.membershipId))
   if (request.body?.action === "cod_accept") return reply.send(await repository.acceptCodOrder(request.params.membershipId, request.body.deliveryFeeEgp == null ? null : Math.round(Number(request.body.deliveryFeeEgp) * 100)))
@@ -1568,6 +1619,15 @@ function authenticated(request) {
   return verifyToken(request.headers.authorization, jwtSecret)
 }
 
+const STAFF_PERMS = ["orders_view", "orders_manage", "payments_review", "support_chat", "message_buyers"]
+async function requirePerm(request, perm) {
+  const identity = requireRole(authenticated(request), "admin", "staff")
+  const { rows } = await pool.query("SELECT role, is_active, staff_permissions FROM users WHERE id = $1", [identity.sub])
+  if (!rows[0]?.is_active) throw Object.assign(new Error("unauthorized"), { statusCode: 401, code: "unauthorized" })
+  if (rows[0].role !== identity.role) throw Object.assign(new Error("forbidden"), { statusCode: 403, code: "forbidden" })
+  if (rows[0].role === "staff" && !rows[0].staff_permissions.includes(perm)) throw Object.assign(new Error("forbidden"), { statusCode: 403, code: "forbidden" })
+  return identity
+}
 async function requireAuthenticated(request, ...roles) {
   const identity = requireRole(authenticated(request), ...roles)
   const { rows } = await pool.query("SELECT role, is_active FROM users WHERE id = $1", [identity.sub])
