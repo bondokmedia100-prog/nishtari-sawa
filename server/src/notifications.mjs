@@ -67,3 +67,31 @@ export async function enqueuePublishedDeal(client, deal) {
     [JSON.stringify({ title: "عرض جديد", body: `${deal.name} متاح الآن ضمن عروض المجموعة.`, data: { dealId: deal.id } })],
   )
 }
+
+// Called after a payment is approved (the member is now confirmed). Tells the other confirmed members
+// that someone joined, that the deal is almost complete (80% of the minimum), or that it is complete.
+export async function notifyDealProgress(client, membershipId) {
+  const { rows } = await client.query(
+    `SELECT d.id AS deal_id, d.moq, p.name, m.buyer_id, m.quantity,
+            (SELECT COALESCE(sum(x.quantity), 0)::int FROM deal_memberships x
+              WHERE x.deal_id = d.id AND x.status IN ('held', 'handed_over')) AS total
+     FROM deal_memberships m JOIN deals d ON d.id = m.deal_id JOIN products p ON p.id = d.product_id
+     WHERE m.id = $1`,
+    [membershipId],
+  )
+  const row = rows[0]
+  if (!row) return
+  const moq = Number(row.moq), total = Number(row.total), before = total - Number(row.quantity)
+  let title, body, type
+  if (total >= moq && before < moq) { type = "deal.completed"; title = "اكتملت الصفقة"; body = `${row.name}: وصلنا للحد الأدنى. الصفقة اتأكدت.` }
+  else if (total < moq && total >= Math.ceil(moq * 0.8) && before < Math.ceil(moq * 0.8)) { type = "deal.almost_complete"; title = "الصفقة قربت تكتمل"; body = `${row.name}: ${total} من ${moq}. فاضل ${moq - total} بس.` }
+  else if (total < moq) { type = "deal.member_joined"; title = "انضم عضو جديد للصفقة"; body = `${row.name}: ${total} من ${moq} اتأكدوا.` }
+  else return
+  const { rows: members } = await client.query(
+    `SELECT DISTINCT buyer_id FROM deal_memberships WHERE deal_id = $1 AND status IN ('held', 'handed_over') AND buyer_id <> $2`,
+    [row.deal_id, row.buyer_id],
+  )
+  for (const member of members) {
+    await enqueuePushNotification(client, member.buyer_id, type, { title, body, data: { dealId: row.deal_id } })
+  }
+}

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { enqueuePublishedDeal, enqueuePushNotification, enqueueWhatsAppEvent } from "./notifications.mjs"
+import { enqueuePublishedDeal, enqueuePushNotification, notifyDealProgress, enqueueWhatsAppEvent } from "./notifications.mjs"
 import { decryptWebhookSecret } from "./integration-secrets.mjs"
 
 export class DealRepository {
@@ -1766,6 +1766,7 @@ export class DealRepository {
         })
         const sellerRow = (await client.query(
           "SELECT sp.user_id FROM deal_memberships m JOIN deals d ON d.id = m.deal_id JOIN supplier_profiles sp ON sp.id = d.supplier_id WHERE m.id = $1", [membershipId])).rows[0]
+        await notifyDealProgress(client, membershipId)
         if (sellerRow) {
           await enqueuePushNotification(client, sellerRow.user_id, "seller.order_paid", {
             title: "طلب جديد مدفوع", body: `${order.name}: تم تأكيد دفع طلب جديد.`, data: { orderId: membershipId },

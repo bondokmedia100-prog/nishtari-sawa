@@ -131,6 +131,7 @@ test("admin approval marks payment paid before releasing the order to the seller
       if (sql.includes("UPDATE deal_memberships SET status = 'held'")) return { rows: [], rowCount: 1 }
       if (sql.includes("SELECT id, full_name, phone, whatsapp_opt_in")) return { rows: [] }
       if (sql.includes("SELECT sp.user_id FROM deal_memberships")) return { rows: [] }
+      if (sql.includes("SELECT d.id AS deal_id, d.moq")) return { rows: [] }
       if (sql.includes("INSERT INTO notification_outbox")) return { rows: [], rowCount: 0 }
       throw new Error(`Unexpected query: ${sql}`)
     },
@@ -162,6 +163,7 @@ test("admin rejection leaves the order pending and stores a correction note", as
       if (sql.includes("UPDATE deal_memberships SET reservation_expires_at")) return { rows: [], rowCount: 1 }
       if (sql.includes("SELECT id, full_name, phone, whatsapp_opt_in")) return { rows: [] }
       if (sql.includes("SELECT sp.user_id FROM deal_memberships")) return { rows: [] }
+      if (sql.includes("SELECT d.id AS deal_id, d.moq")) return { rows: [] }
       if (sql.includes("INSERT INTO notification_outbox")) return { rows: [], rowCount: 0 }
       throw new Error(`Unexpected query: ${sql}`)
     },
