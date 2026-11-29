@@ -19,7 +19,9 @@ export class DealRepository {
                p.emoji,
                p.unit_label AS unit,
                (p.image_data IS NOT NULL) AS has_image,
-               sp.business_name AS seller_name,
+               sp.business_name AS seller_name, sp.user_id AS seller_user_id, d.pickup_label,
+               extensions.ST_Y(d.pickup_location::extensions.geometry) AS pickup_lat,
+               extensions.ST_X(d.pickup_location::extensions.geometry) AS pickup_lng,
                d.unit_price_minor,
                d.retail_price_minor,
                d.platform_subsidy_minor,
@@ -62,6 +64,10 @@ export class DealRepository {
        emoji: row.emoji,
        imageUrl: row.has_image ? `/api/v1/deals/${row.id}/image` : null,
        sellerName: row.seller_name,
+       sellerUserId: row.seller_user_id,
+       pickupLabel: row.pickup_label,
+       pickupLat: Number(row.pickup_lat),
+       pickupLng: Number(row.pickup_lng),
        sellerRating: row.seller_rating === null ? null : Number(row.seller_rating),
        sellerReviewCount: Number(row.review_count ?? 0),
       unit: row.unit,
@@ -639,6 +645,125 @@ export class DealRepository {
     return rows.map(mapOrder)
   }
 
+  async rewardReferrer(client, buyerId) {
+    const { rows: refs } = await client.query("SELECT referred_by FROM users WHERE id = $1", [buyerId])
+    const referrer = refs[0]?.referred_by
+    if (!referrer) return
+    const { rows: flags } = await client.query("SELECT enabled FROM app_settings WHERE setting_key = 'loyalty_enabled'")
+    if (!flags[0]?.enabled) return
+    const note = `referral:${buyerId}`
+    const { rows: done } = await client.query("SELECT 1 FROM loyalty_ledger WHERE buyer_id = $1 AND note = $2", [referrer, note])
+    if (done.length) return
+    const { rows: prof } = await client.query("SELECT loyalty_points_per_egp FROM program_profile WHERE singleton = true")
+    const points = 20 * Number(prof[0]?.loyalty_points_per_egp ?? 100)
+    await client.query(
+      `INSERT INTO loyalty_ledger (buyer_id, membership_id, entry_type, points, status, note)
+       VALUES ($1, NULL, 'earned', $2, 'confirmed', $3)`,
+      [referrer, points, note],
+    )
+  }
+
+  async referralInfo(userId) {
+    let { rows } = await this.pool.query("SELECT referral_code FROM users WHERE id = $1", [userId])
+    let code = rows[0]?.referral_code
+    for (let i = 0; !code && i < 8; i += 1) {
+      const candidate = Array.from({ length: 6 }, () => "ABCDEFGHJKMNPQRSTUVWXYZ23456789"[Math.floor(Math.random() * 31)]).join("")
+      const upd = await this.pool.query(
+        "UPDATE users SET referral_code = $2 WHERE id = $1 AND referral_code IS NULL AND NOT EXISTS (SELECT 1 FROM users WHERE referral_code = $2) RETURNING referral_code",
+        [userId, candidate],
+      )
+      if (upd.rows[0]) code = upd.rows[0].referral_code
+      else { rows = (await this.pool.query("SELECT referral_code FROM users WHERE id = $1", [userId])).rows; code = rows[0]?.referral_code }
+    }
+    const { rows: stats } = await this.pool.query(
+      `SELECT (SELECT count(*)::int FROM users WHERE referred_by = $1) AS invited,
+              (SELECT count(*)::int FROM loyalty_ledger WHERE buyer_id = $1 AND note LIKE 'referral:%') AS rewarded`,
+      [userId],
+    )
+    const { rows: prof } = await this.pool.query("SELECT loyalty_points_per_egp FROM program_profile WHERE singleton = true")
+    return { code, invited: stats[0].invited, rewarded: stats[0].rewarded, rewardEgp: 20, pointsPerEgp: Number(prof[0]?.loyalty_points_per_egp ?? 100) }
+  }
+
+  async resolveReferral(client, code) {
+    if (typeof code !== "string" || !/^[A-Za-z0-9]{4,12}$/.test(code.trim())) return null
+    const { rows } = await client.query("SELECT id FROM users WHERE referral_code = $1", [code.trim().toUpperCase()])
+    return rows[0]?.id ?? null
+  }
+
+  async sellerProfile(sellerUserId) {
+    const { rows } = await this.pool.query(
+      `SELECT sp.business_name, sp.verified_at, (SELECT u.created_at FROM users u WHERE u.id = sp.user_id) AS created_at,
+              (SELECT round(avg(r.rating)::numeric, 1) FROM product_reviews r JOIN deals d ON d.id = r.deal_id WHERE d.supplier_id = sp.id) AS rating,
+              (SELECT count(*)::int FROM product_reviews r JOIN deals d ON d.id = r.deal_id WHERE d.supplier_id = sp.id) AS review_count,
+              (SELECT count(*)::int FROM deal_memberships m JOIN deals d ON d.id = m.deal_id
+                 WHERE d.supplier_id = sp.id AND m.status = 'held' AND m.fulfillment_status IN ('delivered', 'picked_up')) AS completed_orders,
+              (SELECT count(*)::int FROM deals d WHERE d.supplier_id = sp.id AND d.status = 'active' AND d.ends_at > now()) AS active_deals
+       FROM supplier_profiles sp WHERE sp.user_id = $1`,
+      [sellerUserId],
+    )
+    if (!rows[0]) return null
+    const reviews = (await this.sellerReviews(sellerUserId))
+    const list = Array.isArray(reviews) ? reviews : (reviews.reviews ?? [])
+    return {
+      name: rows[0].business_name, verified: Boolean(rows[0].verified_at), since: rows[0].created_at,
+      rating: rows[0].rating === null ? null : Number(rows[0].rating), reviewCount: rows[0].review_count,
+      completedOrders: rows[0].completed_orders, activeDeals: rows[0].active_deals,
+      reviews: list.slice(0, 10),
+    }
+  }
+
+  async publicDealCard(dealId) {
+    const { rows } = await this.pool.query(
+      `SELECT p.name, p.unit_label AS unit, (p.image_data IS NOT NULL) AS has_image, d.unit_price_minor, d.retail_price_minor, d.moq, sp.business_name
+       FROM deals d JOIN products p ON p.id = d.product_id JOIN supplier_profiles sp ON sp.id = d.supplier_id
+       WHERE d.id = $1 AND d.status = 'active'`,
+      [dealId],
+    )
+    return rows[0] ?? null
+  }
+
+  async adminRefunds() {
+    const { rows } = await this.pool.query(
+      `SELECT m.id AS membership_id, m.quantity, m.buyer_total_minor, m.status, p.name, p.emoji,
+              buyer.full_name AS buyer_name, buyer.phone AS buyer_phone, buyer.email AS buyer_email,
+              payment.payment_method, payment.refund_status, payment.refund_note, payment.refunded_at, d.ends_at, d.moq
+       FROM deal_memberships m
+       JOIN deals d ON d.id = m.deal_id
+       JOIN products p ON p.id = d.product_id
+       JOIN users buyer ON buyer.id = m.buyer_id
+       JOIN payments payment ON payment.membership_id = m.id
+       WHERE payment.status = 'paid' AND (
+         payment.refund_status = 'done'
+         OR (m.status = 'held' AND d.ends_at < now() AND
+             (SELECT COALESCE(sum(x.quantity), 0) FROM deal_memberships x WHERE x.deal_id = d.id AND x.status = 'held') < d.moq))
+       ORDER BY (payment.refund_status IS NULL) DESC, d.ends_at DESC LIMIT 200`,
+    )
+    return rows.map(r => ({
+      membershipId: r.membership_id, quantity: r.quantity, total: Number(r.buyer_total_minor) / 100, name: r.name, emoji: r.emoji,
+      buyerName: r.buyer_name, buyerPhone: r.buyer_phone, buyerEmail: r.buyer_email, paymentMethod: r.payment_method,
+      refundStatus: r.refund_status ? "done" : "needed", refundNote: r.refund_note, refundedAt: r.refunded_at, endedAt: r.ends_at, moq: r.moq,
+    }))
+  }
+
+  async markRefunded(membershipId, note) {
+    const client = await this.pool.connect()
+    try {
+      await client.query("BEGIN")
+      const { rows } = await client.query(
+        `SELECT m.id FROM deal_memberships m JOIN deals d ON d.id = m.deal_id JOIN payments payment ON payment.membership_id = m.id
+         WHERE m.id = $1 AND m.status = 'held' AND payment.status = 'paid' AND payment.refund_status IS NULL AND d.ends_at < now()
+           AND (SELECT COALESCE(sum(x.quantity), 0) FROM deal_memberships x WHERE x.deal_id = d.id AND x.status = 'held') < d.moq
+         FOR UPDATE OF m`,
+        [membershipId],
+      )
+      if (!rows[0]) throw httpError(404, "refund_not_needed")
+      await client.query("UPDATE payments SET refund_status = 'done', refund_note = $2, refunded_at = now() WHERE membership_id = $1", [membershipId, note || null])
+      await client.query("UPDATE deal_memberships SET status = 'refunded' WHERE id = $1", [membershipId])
+      await client.query("COMMIT")
+      return { membershipId, refundStatus: "done" }
+    } catch (e) { await client.query("ROLLBACK"); throw e } finally { client.release() }
+  }
+
   async cancelBuyerMembership(userId, membershipId) {
     const client = await this.pool.connect()
     try {
@@ -818,6 +943,7 @@ export class DealRepository {
         })
       }
       if (order.buyer_id && (status === "delivered" || status === "picked_up")) {
+        await this.rewardReferrer(client, order.buyer_id)
         await client.query("UPDATE coupon_redemptions SET status = 'redeemed' WHERE membership_id = $1 AND status = 'reserved'", [membershipId])
         const { rows: loyaltyFlags } = await client.query(
           "SELECT enabled FROM app_settings WHERE setting_key = 'loyalty_enabled'",
@@ -954,7 +1080,7 @@ export class DealRepository {
               m.status, m.created_at, m.fulfillment_method, m.shipping_address,
               m.fulfillment_status, m.carrier_name, m.tracking_number, m.tracking_url,
               m.fulfillment_note, p.name, p.emoji, p.unit_label AS unit,
-              buyer.full_name AS buyer_name, buyer.email AS buyer_email,
+              buyer.full_name AS buyer_name, buyer.email AS buyer_email, buyer.phone AS buyer_phone,
               seller.full_name AS seller_full_name, sp.business_name AS seller_name,
               d.pickup_label
        FROM deal_memberships m
@@ -1637,6 +1763,7 @@ function mapOrder(row) {
     unit: row.unit,
     buyerName: row.buyer_name ?? null,
     buyerEmail: row.buyer_email ?? null,
+    buyerPhone: row.buyer_phone ?? null,
     sellerFullName: row.seller_full_name ?? null,
     sellerName: row.seller_name ?? null,
     pickupLabel: row.pickup_label ?? null,

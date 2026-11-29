@@ -82,7 +82,34 @@ app.addHook("onRequest", async (request, reply) => {
 })
 
 const webIndex = readFileSync(new URL("../web/index.html", import.meta.url), "utf8")
-app.get("/", async (_request, reply) => reply.header("Content-Type", "text/html; charset=utf-8").header("Cache-Control", "no-cache").send(webIndex))
+const staticFiles = {
+  "/manifest.webmanifest": ["manifest.webmanifest", "application/manifest+json"],
+  "/sw.js": ["sw.js", "text/javascript"],
+  "/icon.svg": ["icon.svg", "image/svg+xml"],
+  "/icon-192.png": ["icon-192.png", "image/png"],
+  "/icon-512.png": ["icon-512.png", "image/png"],
+}
+for (const [route, [file, type]] of Object.entries(staticFiles)) {
+  const data = readFileSync(new URL(`../web/${file}`, import.meta.url))
+  app.get(route, async (_request, reply) => reply.header("Content-Type", type).header("Cache-Control", route === "/sw.js" ? "no-cache" : "public, max-age=86400").send(data))
+}
+const escHtml = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]))
+app.get("/", async (request, reply) => {
+  let html = webIndex
+  const dealId = request.query?.deal
+  if (typeof dealId === "string" && isUuid(dealId)) {
+    const card = await repository.publicDealCard(dealId).catch(() => null)
+    if (card) {
+      const base = `https://${request.headers.host}`
+      const title = `${card.name} بـ ${Number(card.unit_price_minor) / 100} ج.م بدل ${Number(card.retail_price_minor) / 100} | نشتري سوا`
+      const desc = `صفقة جماعية من ${card.business_name}. الحد الأدنى ${card.moq}. انضم قبل ما تنتهي.`
+      const image = card.has_image ? `${base}/api/v1/deals/${dealId}/image` : `${base}/icon-512.png`
+      const tags = `<meta property="og:title" content="${escHtml(title)}"><meta property="og:description" content="${escHtml(desc)}"><meta property="og:image" content="${escHtml(image)}"><meta property="og:type" content="website">`
+      html = html.replace("</head>", `${tags}</head>`)
+    }
+  }
+  return reply.header("Content-Type", "text/html; charset=utf-8").header("Cache-Control", "no-cache").send(html)
+})
 
 app.get("/api/info", async (_request, reply) => reply.send({
   service: "Nishtari Sawa API",
@@ -239,6 +266,10 @@ app.post("/api/v1/auth/register", async (request, reply) => {
         locationResult.location.governorate ?? null, locationResult.location.city ?? null, locationResult.location.address ?? null,
         locationResult.location.latitude ?? null, locationResult.location.longitude ?? null],
     )
+    if (role === "buyer" && body.referralCode) {
+      const referrer = await repository.resolveReferral(client, body.referralCode)
+      if (referrer) await client.query("UPDATE users SET referred_by = $2 WHERE id = $1", [rows[0].id, referrer])
+    }
     if (role === "supplier") {
       await client.query(
         "INSERT INTO supplier_profiles (user_id, business_name, business_address, business_phone) VALUES ($1, $2, $3, $4)",
@@ -883,6 +914,31 @@ app.get("/api/v1/admin/settings", async (request, reply) => {
   await requireAuthenticated(request, "admin")
   return reply.send({ settings: await repository.appSettings() })
 })
+
+app.get("/api/v1/me/referral", async (request, reply) => {
+  const identity = await requireAuthenticated(request, "buyer")
+  return reply.send(await repository.referralInfo(identity.sub))
+})
+
+app.get("/api/v1/sellers/:sellerUserId/profile", async (request, reply) => {
+  if (!isUuid(request.params.sellerUserId)) return reply.code(400).send({ error: "invalid_seller_id" })
+  const profile = await repository.sellerProfile(request.params.sellerUserId)
+  if (!profile) return reply.code(404).send({ error: "seller_not_found" })
+  return reply.send({ seller: profile })
+})
+
+app.get("/api/v1/admin/refunds", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  return reply.send({ refunds: await repository.adminRefunds() })
+})
+
+app.patch("/api/v1/admin/refunds/:membershipId", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  if (!isUuid(request.params.membershipId)) return reply.code(400).send({ error: "invalid_order_id" })
+  const note = typeof request.body?.note === "string" ? request.body.note.trim().slice(0, 300) : ""
+  return reply.send(await repository.markRefunded(request.params.membershipId, note))
+})
+
 
 app.get("/api/v1/admin/payment-settings", async (request, reply) => {
   await requireAuthenticated(request, "admin")
