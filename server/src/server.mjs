@@ -61,7 +61,7 @@ app.addHook("onRequest", async (request, reply) => {
   }
   reply.header("X-Content-Type-Options", "nosniff")
   reply.header("X-Frame-Options", "DENY")
-  reply.header("Referrer-Policy", "no-referrer")
+  reply.header("Referrer-Policy", "strict-origin-when-cross-origin")
   reply.header("Strict-Transport-Security", "max-age=15552000; includeSubDomains")
   if (request.method === "OPTIONS") return reply.code(204).send()
   if (request.method !== "POST" || !request.url.startsWith("/api/v1/auth/")) return
