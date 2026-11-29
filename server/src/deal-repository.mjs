@@ -11,6 +11,22 @@ export class DealRepository {
     this.reservationTtlMinutes = reservationTtlMinutes
   }
 
+  async dealSections({ latitude, longitude, radiusKm }) {
+    const { rows } = await this.pool.query(
+      `SELECT d.id,
+              COALESCE(sum(m.quantity) FILTER (WHERE m.status <> 'cancelled'), 0)::int AS requested,
+              COALESCE(sum(m.quantity) FILTER (WHERE m.status IN ('held','handed_over')), 0)::int AS sold,
+              count(DISTINCT m.buyer_id) FILTER (WHERE m.status IN ('held','handed_over','pending_payment'))::int AS buyers
+       FROM deals d
+       JOIN products p ON p.id = d.product_id AND p.is_active
+       LEFT JOIN deal_memberships m ON m.deal_id = d.id
+       WHERE d.status = 'active' AND d.starts_at <= now() AND d.ends_at > now()
+         AND extensions.ST_DWithin(d.pickup_location, extensions.ST_SetSRID(extensions.ST_MakePoint($2, $1), 4326)::extensions.geography, $3 * 1000)
+       GROUP BY d.id`, [latitude, longitude, radiusKm])
+    const top = (key) => rows.filter((r) => r[key] > 0).sort((a, b) => b[key] - a[key]).slice(0, 6).map((r) => ({ id: r.id, count: r[key] }))
+    return { mostRequested: top("requested"), bestSelling: top("sold"), mostChosen: top("buyers") }
+  }
+
   async nearby({ latitude, longitude, radiusKm }) {
     const { rows } = await this.pool.query(
       `SELECT d.id,

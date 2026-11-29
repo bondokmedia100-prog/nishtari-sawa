@@ -52,6 +52,7 @@ html{-webkit-text-size-adjust:100%}*{touch-action:manipulation;-webkit-tap-highl
 .pname{font-size:1.05rem}.unit{display:inline-block;align-self:flex-start;background:#f0f4f1;color:#2b4a3f;border-radius:8px;padding:3px 10px;font-size:.9rem;font-weight:600}
 .prices{display:flex;align-items:baseline;gap:10px}.prices .price{font-size:1.5rem}.prices .old{font-size:1.05rem;color:#b03a2e;text-decoration:line-through;text-decoration-thickness:2px;opacity:.85;margin:0}
 .saving{display:flex;gap:8px;align-items:center;background:#e6f4ea;color:#14663a;border-radius:10px;padding:6px 10px;font-size:.92rem}.saving b{background:#14663a;color:#fff;border-radius:99px;padding:1px 10px}
+.sect{margin:18px 0 6px}.hs{display:flex;gap:14px;overflow-x:auto;padding-bottom:8px;scroll-snap-type:x mandatory}.hsc{flex:0 0 min(280px,80%);scroll-snap-align:start}
 .hero{background:linear-gradient(135deg,var(--pine),#2b6b52);color:#fff;border-radius:18px;padding:26px 22px;margin-bottom:18px}.hero h1{font-size:1.9rem}.hero p{color:#dcebe3;max-width:620px}
 .tabs{display:flex;gap:6px;margin:10px 0;flex-wrap:wrap}.tabs button{border:1px solid var(--line);background:#fff;padding:6px 14px;border-radius:99px;cursor:pointer}.tabs button.on{background:var(--pine);color:#fff;border-color:var(--pine)}
 .err{color:var(--red);font-size:.9rem;min-height:1.2em}.muted{color:var(--mut)}
@@ -149,6 +150,7 @@ function otpModal(sent){
   f.onsubmit=async e=>{e.preventDefault();try{await api("/api/v1/auth/phone/verify",{method:"POST",body:{code:f.c.value.trim()}});me.phoneVerified=true;closeModal();chrome();toast("تم تفعيل رقمك");render()}catch(er){$("#oe").textContent=errText(er)}};
 }
 function logout(silent){token=null;me=null;localStorage.removeItem("ns_token");view="deals";chrome();render();if(!silent)toast("تم تسجيل الخروج")}
+let storeId=null;
 function go(v){view=v;chrome();render()}
 const qs=new URLSearchParams(location.search);if(qs.get("ref"))localStorage.setItem("ns_ref",qs.get("ref").slice(0,12));
 async function loadRef(){if(me?.role==="buyer"){try{me.referralCode=(await api("/api/v1/me/referral")).code}catch{}}}
@@ -159,7 +161,7 @@ async function boot(){
   chrome();render();
 }
 function wrap(fn){return async(...a)=>{try{await fn(...a)}catch(e){toast(errText(e))}}}
-function render(){const m={arefunds:rARefunds,awa:rAWa,invite:rInvite,deals:rDeals,orders:rOrders,support:rSupport,sdeals:rSDeals,sorders:rSOrders,adash:rADash,apay:rAPay,adeals:rADeals,aorders:rAOrders,asettings:rASettings}[view]||rDeals;$("#app").innerHTML='<p class="muted">جارٍ التحميل...</p>';m().catch(e=>{$("#app").innerHTML=`<div class="panel err">${esc(errText(e))}</div>`})}
+function render(){const m={arefunds:rARefunds,awa:rAWa,invite:rInvite,deals:rDeals,orders:rOrders,support:rSupport,sdeals:rSDeals,sorders:rSOrders,adash:rADash,apay:rAPay,adeals:rADeals,aorders:rAOrders,asettings:rASettings,store:rStore}[view]||rDeals;$("#app").innerHTML='<p class="muted">جارٍ التحميل...</p>';m().catch(e=>{$("#app").innerHTML=`<div class="panel err">${esc(errText(e))}</div>`})}
 /* ---------- auth ---------- */
 function authModal(mode){
   const reg=mode==="register";
@@ -186,10 +188,23 @@ function authModal(mode){
 }
 /* ---------- deals ---------- */
 let dealsMode="list",refreshT=null,pendingDeal=new URLSearchParams(location.search).get("deal");
+async function rStore(){
+  const q=new URLSearchParams({lat:loc.lat,lng:loc.lng,radius_km:5});
+  const [{seller:sl},{deals:all}]=await Promise.all([api(`/api/v1/sellers/${storeId}/profile`),api("/api/v1/deals/nearby?"+q)]);
+  const deals=all.filter(d=>d.sellerUserId===storeId);
+  $("#app").innerHTML=`<div class="row"><button class="btn alt sm" id="bk">← رجوع</button></div><div class="panel"><h1 style="margin:0">🏪 ${esc(sl.name)}${sl.verified?" ✓":""}</h1><p class="sub">${sl.rating?`<span class="stars">★</span> ${sl.rating} من ${sl.reviewCount} تقييم`:"لا توجد تقييمات بعد"} · ${sl.completedOrders} طلب مكتمل · ${deals.length} عرض نشط</p><button class="btn alt sm" id="rvw">التقييمات</button></div>
+  <div class="grid">${deals.map(dealCard).join("")||'<div class="panel muted">لا توجد عروض نشطة لهذا المتجر حاليًا.</div>'}</div>`;
+  $("#bk").onclick=()=>go("deals");$("#rvw").onclick=()=>sellerModal(storeId);
+  document.querySelectorAll("[data-join]").forEach(b=>b.onclick=()=>{const d=deals.find(x=>x.id===b.dataset.join);if(!me)return authModal("login");if(role()!=="buyer")return toast("الانضمام للمشترين فقط");joinModal(d)});
+  document.querySelectorAll("[data-share]").forEach(b=>b.onclick=()=>shareDeal(deals.find(x=>x.id===b.dataset.share)));
+  document.querySelectorAll("[data-seller]").forEach(b=>b.onclick=()=>sellerModal(b.dataset.seller));
+}
 async function rDeals(){
   clearInterval(refreshT);
   const q=new URLSearchParams({lat:loc.lat,lng:loc.lng,radius_km:4});
   const deals=(await api("/api/v1/deals/nearby?"+q)).deals;
+  const sec=await api("/api/v1/deals/sections?"+q).catch(()=>({}));
+  const secHtml=[["bestSelling","🏆 الأكثر مبيعًا","طلب مدفوع"],["mostRequested","🔥 الأكثر طلبًا","قطعة مطلوبة"],["mostChosen","⭐ الأكثر اختيارًا","مشتري"]].map(([k,t,u])=>{const items=(sec[k]||[]).map(x=>({d:deals.find(d=>d.id===x.id),c:x.count})).filter(x=>x.d);return items.length?`<h2 class="sect">${t}</h2><div class="hs">${items.map(x=>`<div class="hsc">${dealCard(x.d)}<small class="muted">${x.c} ${u}</small></div>`).join("")}</div>`:""}).join("");
   const cs=["all",...new Set(deals.map(d=>d.category))];
   const shown=catFilter==="all"?deals:deals.filter(d=>d.category===catFilter);
   const cname=id=>id==="all"?"الكل":(cats.find(c=>c.id===id)?.name||id);
@@ -198,6 +213,7 @@ async function rDeals(){
   <div class="row"><h1>الصفقات القريبة</h1><span class="sp"></span><span class="muted">${esc(loc.label)}</span><button class="btn alt sm" id="gl">استخدم موقعي</button><button class="btn alt sm" id="vm">${dealsMode==="map"?"عرض القائمة":"عرض الخريطة"}</button></div>
   <div class="tabs">${cs.map(c=>`<button data-c="${esc(c)}" class="${catFilter===c?"on":""}">${esc(cname(c))}</button>`).join("")}</div>
   ${dealsMode==="map"?'<div id="map"></div>':""}
+  ${catFilter==="all"?secHtml:""}
   <div class="grid">${shown.map(dealCard).join("")||'<div class="panel muted">لا توجد صفقات في هذا النطاق حاليًا.</div>'}</div>`;
   $("#h1")?.addEventListener("click",()=>authModal("register"));
   $("#vm").onclick=()=>{dealsMode=dealsMode==="map"?"list":"map";render()};
@@ -206,7 +222,7 @@ async function rDeals(){
   const doJoin=id=>{const d=deals.find(x=>x.id===id);if(!d)return;if(!me)return authModal("login");if(role()!=="buyer")return toast("الانضمام للمشترين فقط");joinModal(d)};
   document.querySelectorAll("[data-join]").forEach(b=>b.onclick=()=>doJoin(b.dataset.join));
   document.querySelectorAll("[data-share]").forEach(b=>b.onclick=()=>shareDeal(deals.find(x=>x.id===b.dataset.share)));
-  document.querySelectorAll("[data-seller]").forEach(b=>b.onclick=()=>sellerModal(b.dataset.seller));
+  document.querySelectorAll("[data-seller]").forEach(b=>b.onclick=()=>{storeId=b.dataset.seller;go("store")});
   document.querySelectorAll("[data-mapjoin]").forEach(b=>b.onclick=()=>doJoin(b.dataset.mapjoin));
   if(dealsMode==="map")drawMap(shown);
   refreshT=setInterval(()=>{if(view==="deals"&&!document.querySelector("#modal .modal-bg")&&dealsMode==="list")softRefresh()},30000);

@@ -544,6 +544,62 @@ app.post("/api/v1/auth/bootstrap-admin", async (request, reply) => {
   }
 })
 
+const hm = (v) => { const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(v ?? "").trim()); return m ? Number(m[1]) * 60 + Number(m[2]) : null }
+const hmText = (n) => `${String(Math.floor(n / 60) % 24).padStart(2, "0")}:${String(n % 60).padStart(2, "0")}`
+async function slotsList() {
+  const { rows } = await pool.query("SELECT s.id, s.title, s.start_min, s.end_min, s.enabled, s.sort, COALESCE(array_agg(i.deal_id) FILTER (WHERE i.deal_id IS NOT NULL), '{}') AS deal_ids FROM deal_slots s LEFT JOIN deal_slot_items i ON i.slot_id = s.id GROUP BY s.id ORDER BY s.sort, s.created_at")
+  return rows.map((r) => ({ id: r.id, title: r.title, from: hmText(r.start_min), to: r.end_min === 1440 ? "24:00" : hmText(r.end_min), enabled: r.enabled, dealIds: r.deal_ids }))
+}
+app.get("/api/v1/admin/slots", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  return reply.send({ slots: await slotsList() })
+})
+app.put("/api/v1/admin/slots", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  const list = request.body?.slots
+  if (!Array.isArray(list) || list.length > 20) return reply.code(400).send({ error: "invalid_slots" })
+  const clean = []
+  for (const [i, sl] of list.entries()) {
+    const title = String(sl?.title ?? "").trim().slice(0, 60)
+    const from = hm(sl?.from)
+    const to = String(sl?.to).trim() === "24:00" ? 1440 : hm(sl?.to)
+    if (!title || from === null || to === null || to === 0) return reply.code(400).send({ error: "invalid_slot_times" })
+    const ids = (Array.isArray(sl.dealIds) ? sl.dealIds : []).filter((x) => isUuid(x)).slice(0, 100)
+    clean.push({ title, from, to, enabled: sl.enabled !== false, sort: i, ids })
+  }
+  const client = await pool.connect()
+  try {
+    await client.query("BEGIN")
+    await client.query("DELETE FROM deal_slots")
+    for (const sl of clean) {
+      const { rows } = await client.query("INSERT INTO deal_slots (title, start_min, end_min, enabled, sort) VALUES ($1,$2,$3,$4,$5) RETURNING id", [sl.title, sl.from, sl.to, sl.enabled, sl.sort])
+      for (const d of sl.ids) await client.query("INSERT INTO deal_slot_items (slot_id, deal_id) SELECT $1, id FROM deals WHERE id = $2", [rows[0].id, d])
+    }
+    await client.query("COMMIT")
+  } catch (e) { await client.query("ROLLBACK"); throw e } finally { client.release() }
+  return reply.send({ slots: await slotsList() })
+})
+app.get("/api/v1/deals/slots", async (request, reply) => {
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Cairo", hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(new Date())
+  const now = Number(parts.find((p) => p.type === "hour").value) % 24 * 60 + Number(parts.find((p) => p.type === "minute").value)
+  const active = (await slotsList()).filter((sl) => {
+    if (!sl.enabled) return false
+    const a = hm(sl.from), b = sl.to === "24:00" ? 1440 : hm(sl.to)
+    return a < b ? now >= a && now < b : now >= a || now < b
+  })
+  return reply.send({ slots: active.map((sl) => ({ id: sl.id, title: sl.title, from: sl.from, to: sl.to, dealIds: sl.dealIds })) })
+})
+
+app.get("/api/v1/deals/sections", async (request, reply) => {
+  const latitude = Number(request.query.lat)
+  const longitude = Number(request.query.lng)
+  const radiusKm = Number(request.query.radius_km ?? 2)
+  const coordinates = parseEgyptianLocation({ latitude, longitude })
+  if (coordinates.error) return reply.code(400).send({ error: coordinates.error })
+  if (!Number.isFinite(radiusKm) || radiusKm < 1 || radiusKm > 5) return reply.code(400).send({ error: "radius_must_be_between_1_and_5_km" })
+  return reply.send(await repository.dealSections({ latitude, longitude, radiusKm }))
+})
+
 app.get("/api/v1/deals/nearby", async (request, reply) => {
   const settings = await repository.appSettings()
   if (settings.maintenance_mode) return reply.code(503).send({ error: "maintenance_mode" })
