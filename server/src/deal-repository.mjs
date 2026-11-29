@@ -53,7 +53,7 @@ export class DealRepository {
          AND d.ends_at > now()
          AND extensions.ST_DWithin(d.pickup_location, extensions.ST_SetSRID(extensions.ST_MakePoint($2, $1), 4326)::extensions.geography, $3 * 1000)
           GROUP BY d.id, p.id, sp.id, d.supplier_id
-        ORDER BY d.unit_price_minor ASC, d.ends_at ASC
+        ORDER BY (EXISTS (SELECT 1 FROM users tu WHERE tu.id = sp.user_id AND tu.seed_tag = 'tester')) DESC, d.unit_price_minor ASC, d.ends_at ASC
        LIMIT 100`,
       [latitude, longitude, radiusKm],
     )
@@ -129,7 +129,7 @@ export class DealRepository {
          AND extensions.ST_DWithin(d.pickup_location,
            extensions.ST_SetSRID(extensions.ST_MakePoint($2, $1), 4326)::extensions.geography, $3 * 1000)
        GROUP BY d.id, p.id, sp.id, sales.completed_quantity, ratings.rating, ratings.review_count
-       ORDER BY d.unit_price_minor ASC, d.ends_at ASC
+       ORDER BY (EXISTS (SELECT 1 FROM users tu WHERE tu.id = sp.user_id AND tu.seed_tag = 'tester')) DESC, d.unit_price_minor ASC, d.ends_at ASC
        LIMIT 100`,
       [latitude, longitude, radiusKm],
     )
