@@ -148,6 +148,7 @@ function dealCard(d){
 }
 function joinModal(d){
   const pm=(cfg.payment?.methods||[]);const num=pm[0]?.accountNumber||"";
+  if(!num){return modal(`<h2>${esc(d.name)}</h2><p>الانضمام للصفقات متوقف مؤقتًا لحين تفعيل وسيلة الدفع. جرّب لاحقًا.</p><button class="btn" onclick="closeModal()">تمام</button>`)}
   modal(`<h2>${esc(d.name)}</h2><p class="sub">${egp(d.price)} للـ ${esc(d.unit)}</p>
   <form id="jf"><label>الكمية</label><input name="q" type="number" min="1" max="${d.availableQuantity}" value="1" required>
   <label>طريقة الاستلام</label><select name="f">${d.acceptsPickup?`<option value="self_pickup">استلام من ${esc(d.pickupLabel||"النقطة")}</option>`:""}${d.acceptsShipping?'<option value="merchant_shipping">شحن من التاجر</option>':""}</select>
@@ -168,8 +169,8 @@ const FUL={not_started:"بانتظار التجهيز",preparing:"قيد الت�
 async function rOrders(){
   const [{memberships}]=await Promise.all([api("/api/v1/me/memberships"),api("/api/v1/config").then(c=>cfg=c).catch(()=>0)]);
   const num=cfg.payment?.methods?.[0]?.accountNumber||"";
-  $("#app").innerHTML=`<h1>طلباتي</h1><p class="sub">رقم التحويل: <b dir="ltr">${esc(num)}</b></p>${memberships.map(m=>{
-    const canPay=m.status==="pending_payment"&&["pending_payment","rejected",undefined,null].includes(m.paymentStatus);
+  $("#app").innerHTML=`<h1>طلباتي</h1>${num?`<p class="sub">رقم التحويل: <b dir="ltr">${esc(num)}</b></p>`:`<p class="sub">تفاصيل التحويل غير متاحة حاليًا.</p>`}${memberships.map(m=>{
+    const canPay=!!num&&m.status==="pending_payment"&&["pending_payment","rejected",undefined,null].includes(m.paymentStatus);
     return `<div class="panel"><div class="row"><b>${esc(m.emoji)} ${esc(m.name)}</b><span class="sp"></span><span class="pill ${m.paymentStatus==="paid"?"good":m.paymentStatus==="rejected"?"bad":"warn"}">${esc(PAY[m.paymentStatus]||m.status)}</span></div>
     <div class="muted">${m.quantity} × ${egp(m.unitPrice)} = <b>${egp(m.total)}</b> · ${esc(m.sellerName||"")}</div>
     <div class="muted">${esc(FUL[m.fulfillmentStatus]||"")}${m.pickupLabel?" · استلام: "+esc(m.pickupLabel):""}${m.trackingNumber?" · تتبع: "+esc(m.trackingNumber):""}</div>
@@ -253,7 +254,7 @@ const SKEY={buyer_registration_enabled:"تسجيل المشترين",seller_regi
 async function rASettings(){
   const [{manualPhone},{settings}]=await Promise.all([api("/api/v1/admin/payment-settings"),api("/api/v1/admin/settings")]);
   const list=Array.isArray(settings)?settings:Object.entries(settings).map(([setting_key,enabled])=>({setting_key,enabled}));
-  $("#app").innerHTML=`<h1>الإعدادات</h1><div class="panel"><h2 style="margin-top:0">رقم استلام التحويلات</h2><p class="muted">يظهر للمشترين (فودافون كاش وإنستا باي) عند الانضمام وفي صفحة طلباتهم.</p><form id="pf" class="row"><input name="p" dir="ltr" value="${esc(manualPhone)}" style="max-width:240px" required><button class="btn">حفظ الرقم</button></form></div>
+  $("#app").innerHTML=`<h1>الإعدادات</h1><div class="panel"><h2 style="margin-top:0">رقم استلام التحويلات</h2>${manualPhone?"":`<p class="err">الرقم غير مضبوط. الانضمام للصفقات ورفع الإيصالات متوقفان حتى تحفظ رقمك.</p>`}<p class="muted">يظهر للمشترين (فودافون كاش وإنستا باي) عند الانضمام وفي صفحة طلباتهم.</p><form id="pf" class="row"><input name="p" dir="ltr" value="${esc(manualPhone||"")}" placeholder="01XXXXXXXXX" style="max-width:240px" required><button class="btn">حفظ الرقم</button></form></div>
   <div class="panel"><h2 style="margin-top:0">مفاتيح التشغيل</h2>${list.filter(s=>SKEY[s.setting_key]).map(s=>`<label style="color:var(--ink)"><input type="checkbox" data-k="${esc(s.setting_key)}" ${s.enabled?"checked":""} style="width:auto"> ${esc(SKEY[s.setting_key])}</label>`).join("")}</div>`;
   $("#pf").onsubmit=wrap(async e=>{e.preventDefault();await api("/api/v1/admin/payment-settings",{method:"PATCH",body:{manualPhone:e.target.p.value}});cfg=await api("/api/v1/config");toast("تم حفظ الرقم")});
   document.querySelectorAll("[data-k]").forEach(c=>c.onchange=wrap(async()=>{await api("/api/v1/admin/settings",{method:"PATCH",body:{settings:{[c.dataset.k]:c.checked}}});toast("تم الحفظ")}));

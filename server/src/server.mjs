@@ -26,13 +26,19 @@ const googleWebClientId = process.env.GOOGLE_WEB_CLIENT_ID ?? ""
 const appleWebClientId = process.env.APPLE_WEB_CLIENT_ID ?? ""
 const n8nWebhookUrl = process.env.N8N_WEBHOOK_URL ?? ""
 const n8nWebhookSecret = process.env.N8N_WEBHOOK_SECRET ?? ""
-const defaultManualPaymentPhone = process.env.MANUAL_PAYMENT_PHONE ?? "01018040600"
+const defaultManualPaymentPhone = process.env.MANUAL_PAYMENT_PHONE ?? ""
 async function currentManualPaymentPhone() {
   const { rows } = await pool.query("SELECT manual_phone FROM payment_settings WHERE id = true")
-  return rows[0]?.manual_phone || defaultManualPaymentPhone
+  return rows[0]?.manual_phone || defaultManualPaymentPhone || null
+}
+async function requirePaymentNumber(reply) {
+  if (await currentManualPaymentPhone()) return false
+  reply.code(409).send({ error: "payment_number_not_set" })
+  return true
 }
 async function manualPaymentMethodsNow() {
   const accountNumber = await currentManualPaymentPhone()
+  if (!accountNumber) return []
   return [
     { id: "vodafone_cash", name: "فودافون كاش", label: "فودافون كاش", accountNumber },
     { id: "instapay", name: "إنستا باي", label: "إنستا باي", accountNumber },
@@ -95,7 +101,7 @@ app.get("/api/v1/config", async (_request, reply) => {
     settings: await repository.appSettings(),
     authProviders: publicAuthProviders(),
     programProfile: await repository.programProfile(),
-    payment: { configured: true, methods: await manualPaymentMethodsNow() },
+    payment: await (async () => { const methods = await manualPaymentMethodsNow(); return { configured: methods.length > 0, methods } })(),
   })
 })
 
@@ -349,6 +355,7 @@ app.post("/api/v1/me/reviews", async (request, reply) => {
 
 app.post("/api/v1/me/memberships/:membershipId/payment-receipt", { bodyLimit: 1_500_000 }, async (request, reply) => {
   const identity = await requireAuthenticated(request, "buyer")
+  if (await requirePaymentNumber(reply)) return
   if (!isUuid(request.params.membershipId)) return reply.code(400).send({ error: "invalid_order_id" })
   const receiptResult = parseProductImageDataUrl(request.body?.receiptDataUrl, { maxBytes: 1024 * 1024 })
   if (receiptResult.error) return reply.code(400).send({ error: "invalid_payment_receipt" })
@@ -1041,6 +1048,7 @@ app.patch("/api/v1/admin/users/:userId", async (request, reply) => {
 
 app.post("/api/v1/deals/:dealId/memberships", async (request, reply) => {
   const identity = await requireAuthenticated(request, "buyer")
+  if (await requirePaymentNumber(reply)) return
   if (!isUuid(request.params.dealId)) return reply.code(400).send({ error: "invalid_deal_id" })
   const requestKey = request.headers["idempotency-key"]
   if (typeof requestKey !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(requestKey)) {
