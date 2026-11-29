@@ -778,7 +778,7 @@ app.post("/api/v1/admin/orders/:membershipId/message", async (request, reply) =>
   } catch (e) { await client.query("ROLLBACK").catch(() => {}); throw e } finally { client.release() }
 })
 
-const FLAG_KEYS = ["tier_pricing", "share_deal", "cod_lock", "seller_ratings", "telegram_report", "loyalty_tiers", "seller_payouts", "courier_dispatch", "buyer_cart"]
+const FLAG_KEYS = ["tier_pricing", "share_deal", "cod_lock", "seller_ratings", "telegram_report", "loyalty_tiers", "seller_payouts", "courier_dispatch", "buyer_cart", "demo_joinable"]
 app.get("/api/v1/me/cod-status", async (request, reply) => {
   const identity = requireRole(authenticated(request), "buyer")
   const lock = await flag(pool, "cod_lock")
@@ -788,7 +788,7 @@ app.get("/api/v1/me/cod-status", async (request, reply) => {
 })
 
 app.get("/api/v1/features", async (request, reply) => {
-  const { rows } = await pool.query("SELECT key, enabled, config FROM feature_flags WHERE key IN ('tier_pricing','share_deal','seller_ratings','loyalty_tiers','seller_payouts','courier_dispatch','buyer_cart')")
+  const { rows } = await pool.query("SELECT key, enabled, config FROM feature_flags WHERE key IN ('tier_pricing','share_deal','seller_ratings','loyalty_tiers','seller_payouts','courier_dispatch','buyer_cart','demo_joinable')")
   return reply.send({ features: Object.fromEntries(rows.map((r) => [r.key, { enabled: r.enabled, config: r.key === "loyalty_tiers" ? r.config : {} }])) })
 })
 app.get("/api/v1/admin/features", async (request, reply) => {
@@ -1702,7 +1702,7 @@ app.patch("/api/v1/admin/users/:userId", async (request, reply) => {
 app.post("/api/v1/deals/:dealId/memberships", async (request, reply) => {
   const identity = await requireAuthenticated(request, "buyer")
   if (!isUuid(request.params.dealId)) return reply.code(400).send({ error: "invalid_deal_id" })
-  if (await repository.isShowcaseDeal(request.params.dealId)) return reply.code(409).send({ error: "deal_unavailable" })
+  if (await repository.isShowcaseDeal(request.params.dealId) && !(await pool.query("SELECT 1 FROM feature_flags WHERE key = 'demo_joinable' AND enabled")).rowCount) return reply.code(409).send({ error: "deal_unavailable" })
   if (await requirePaymentNumber(reply)) return
   if (await requireVerifiedPhone(identity, reply)) return
   const requestKey = request.headers["idempotency-key"]
