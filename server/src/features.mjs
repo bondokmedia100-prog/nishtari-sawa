@@ -64,3 +64,10 @@ export async function settleTierCredits(client, dealId) {
     }
   }
 }
+
+export async function codFailedCount(db, buyerId) {
+  const { rows } = await db.query(
+    `SELECT count(*)::int AS n FROM payments p JOIN deal_memberships m ON m.id = p.membership_id JOIN users u ON u.id = m.buyer_id
+     WHERE m.buyer_id = $1 AND p.status = 'cod_failed' AND (u.cod_lock_reset_at IS NULL OR p.updated_at > u.cod_lock_reset_at)`, [buyerId])
+  return rows[0].n
+}

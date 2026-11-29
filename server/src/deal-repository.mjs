@@ -1,4 +1,4 @@
-import { settleTierCredits, tierPriceFor } from "./features.mjs"
+import { codFailedCount, flag, settleTierCredits, tierPriceFor } from "./features.mjs"
 import { createHash } from "node:crypto"
 import { enqueuePublishedDeal, enqueuePushNotification, notifyDealProgress, enqueueWhatsAppEvent } from "./notifications.mjs"
 import { decryptWebhookSecret } from "./integration-secrets.mjs"
@@ -1041,6 +1041,28 @@ export class DealRepository {
     }
   }
 
+  async failCodOrder(membershipId) {
+    const client = await this.pool.connect()
+    try {
+      await client.query("BEGIN")
+      const { rows } = await client.query(
+        `SELECT m.id, m.buyer_id FROM deal_memberships m JOIN payments pay ON pay.membership_id = m.id
+         WHERE m.id = $1 AND m.status = 'held' AND pay.status = 'cod_confirmed' FOR UPDATE OF m, pay`, [membershipId])
+      if (!rows[0]) throw httpError(404, "cod_order_not_failable")
+      await client.query("UPDATE deal_memberships SET status = 'cancelled' WHERE id = $1", [membershipId])
+      await client.query("UPDATE payments SET status = 'cod_failed', updated_at = now() WHERE membership_id = $1", [membershipId])
+      await releaseMembershipBenefits(client, [membershipId])
+      const count = await codFailedCount(client, rows[0].buyer_id)
+      await client.query("COMMIT")
+      return { membershipId, failedDeliveries: count }
+    } catch (error) {
+      await client.query("ROLLBACK")
+      throw error
+    } finally {
+      client.release()
+    }
+  }
+
   async cancelAdminOrder(membershipId) {
     const client = await this.pool.connect()
     try {
@@ -1740,6 +1762,8 @@ export class DealRepository {
       const buyerTotalMinor = subtotalMinor - couponDiscountMinor - loyaltyDiscountMinor - referralDiscountMinor + feeMinor
       if (paymentMethod === "cod") {
         if (!cod?.enabled || fulfillmentMethod !== "merchant_shipping") throw httpError(400, "cod_not_available")
+        const lock = await flag(client, "cod_lock")
+        if (lock.enabled && (await codFailedCount(client, buyerId)) >= Number(lock.config.maxFailed ?? 2)) throw httpError(403, "cod_locked")
         if (buyerTotalMinor > Number(cod.maxMinor)) throw httpError(400, "cod_amount_too_high")
       }
       const { rows: membershipRows } = await client.query(

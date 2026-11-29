@@ -1,4 +1,4 @@
-import { applyTiers, flag } from "./features.mjs"
+import { applyTiers, codFailedCount, flag } from "./features.mjs"
 import Fastify from "fastify"
 import pg from "pg"
 import { readFileSync } from "node:fs"
@@ -777,6 +777,14 @@ app.post("/api/v1/admin/orders/:membershipId/message", async (request, reply) =>
 })
 
 const FLAG_KEYS = ["tier_pricing", "share_deal", "cod_lock", "seller_ratings", "telegram_report", "loyalty_tiers", "seller_payouts"]
+app.get("/api/v1/me/cod-status", async (request, reply) => {
+  const identity = requireRole(authenticated(request), "buyer")
+  const lock = await flag(pool, "cod_lock")
+  if (!lock.enabled) return reply.send({ locked: false })
+  const n = await codFailedCount(pool, identity.subject)
+  return reply.send({ locked: n >= Number(lock.config.maxFailed ?? 2), failed: n })
+})
+
 app.get("/api/v1/features", async (request, reply) => {
   const { rows } = await pool.query("SELECT key, enabled, config FROM feature_flags WHERE key IN ('tier_pricing','share_deal','seller_ratings','loyalty_tiers','seller_payouts')")
   return reply.send({ features: Object.fromEntries(rows.map((r) => [r.key, { enabled: r.enabled, config: r.key === "loyalty_tiers" ? r.config : {} }])) })
@@ -825,6 +833,13 @@ app.put("/api/v1/admin/deals/:dealId/tiers", async (request, reply) => {
     for (const t of tiers) await client.query("INSERT INTO deal_price_tiers (deal_id, min_qty, unit_price_minor) VALUES ($1,$2,$3)", [request.params.dealId, t.q, t.p])
     await client.query("COMMIT")
   } catch (e) { await client.query("ROLLBACK"); throw e } finally { client.release() }
+  return reply.send({ ok: true })
+})
+
+app.post("/api/v1/admin/customers/:customerId/cod-unlock", async (request, reply) => {
+  await requirePerm(request, "orders_manage")
+  if (!isUuid(request.params.customerId)) return reply.code(400).send({ error: "invalid_id" })
+  await pool.query("UPDATE users SET cod_lock_reset_at = now() WHERE id = $1 AND role = 'buyer'", [request.params.customerId])
   return reply.send({ ok: true })
 })
 
@@ -1606,6 +1621,7 @@ app.patch("/api/v1/admin/orders/:membershipId", async (request, reply) => {
   await requirePerm(request, "orders_manage")
   if (!isUuid(request.params.membershipId)) return reply.code(400).send({ error: "invalid_order_id" })
   if (request.body?.action === "cancel") return reply.send(await repository.cancelAdminOrder(request.params.membershipId))
+  if (request.body?.action === "cod_failed") return reply.send(await repository.failCodOrder(request.params.membershipId))
   if (request.body?.action === "cod_accept") return reply.send(await repository.acceptCodOrder(request.params.membershipId, request.body.deliveryFeeEgp == null ? null : Math.round(Number(request.body.deliveryFeeEgp) * 100)))
   if (request.body?.action !== "fulfillment") return reply.code(400).send({ error: "invalid_admin_order_action" })
   return reply.send(await repository.setFulfillment({

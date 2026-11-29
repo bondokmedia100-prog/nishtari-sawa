@@ -1,0 +1,1 @@
+ALTER TABLE users ADD COLUMN IF NOT EXISTS cod_lock_reset_at TIMESTAMPTZ;
