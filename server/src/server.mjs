@@ -778,7 +778,7 @@ app.post("/api/v1/admin/orders/:membershipId/message", async (request, reply) =>
   } catch (e) { await client.query("ROLLBACK").catch(() => {}); throw e } finally { client.release() }
 })
 
-const FLAG_KEYS = ["tier_pricing", "share_deal", "cod_lock", "seller_ratings", "telegram_report", "loyalty_tiers", "seller_payouts", "courier_dispatch"]
+const FLAG_KEYS = ["tier_pricing", "share_deal", "cod_lock", "seller_ratings", "telegram_report", "loyalty_tiers", "seller_payouts", "courier_dispatch", "buyer_cart"]
 app.get("/api/v1/me/cod-status", async (request, reply) => {
   const identity = requireRole(authenticated(request), "buyer")
   const lock = await flag(pool, "cod_lock")
@@ -788,7 +788,7 @@ app.get("/api/v1/me/cod-status", async (request, reply) => {
 })
 
 app.get("/api/v1/features", async (request, reply) => {
-  const { rows } = await pool.query("SELECT key, enabled, config FROM feature_flags WHERE key IN ('tier_pricing','share_deal','seller_ratings','loyalty_tiers','seller_payouts','courier_dispatch')")
+  const { rows } = await pool.query("SELECT key, enabled, config FROM feature_flags WHERE key IN ('tier_pricing','share_deal','seller_ratings','loyalty_tiers','seller_payouts','courier_dispatch','buyer_cart')")
   return reply.send({ features: Object.fromEntries(rows.map((r) => [r.key, { enabled: r.enabled, config: r.key === "loyalty_tiers" ? r.config : {} }])) })
 })
 app.get("/api/v1/admin/features", async (request, reply) => {

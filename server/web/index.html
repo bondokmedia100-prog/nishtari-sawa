@@ -112,8 +112,13 @@ function toast(t){snd(/^(تم|وصلتنا)/.test(t)?"ok":"tap");const e=$("#toa
 function modal(html){$("#modal").innerHTML=`<div class="modal-bg"><div class="modal">${html}</div></div>`;$("#modal .modal-bg").addEventListener("mousedown",e=>{if(e.target.classList.contains("modal-bg"))closeModal()})}
 function closeModal(){$("#modal").innerHTML=""}
 function role(){return me?.role}
+let CARTON=false,CARTN=0,CARTSEL=null;
+async function refreshCart(){if(role()!=="buyer"){if(CARTON||CARTN){CARTON=false;CARTN=0}return}
+  const on=await feat("buyer_cart");let n=0;if(on){try{const [c,m]=await Promise.all([api("/api/v1/me/cart"),api("/api/v1/me/memberships")]);n=c.items.length+m.memberships.filter(x=>!["cancelled","refunded","handed_over"].includes(x.status)&&!["delivered","picked_up"].includes(x.fulfillmentStatus)).length}catch{}}
+  if(on!==CARTON||n!==CARTN){CARTON=on;CARTN=n;chrome()}}
 function navItems(){
   const n=[["deals","الصفقات"]];
+  if(role()==="buyer"&&CARTON)n.push(["cart","🛒 سلتي"+(CARTN>0?` (${CARTN})`:"")]);
   if(role()==="buyer")n.push(["orders","طلباتي"],["invite","ادعُ صديقًا"],["support","الدعم"]);
   if(role()==="supplier")n.push(["shome","الرئيسية"],["sdeals","منتجاتي"],["sorders","طلبات المشترين"]);
   if(role()==="staff"){const P=me.permissions||[];n.push(["cs","خدمة العملاء"]);if(P.includes("payments_review"))n.push(["apay","مراجعة التحويلات"]);if(P.includes("orders_view"))n.push(["aorders","كل الطلبات"]);if(P.some(x=>x.startsWith("marketing_")||x==="view_stats"))n.push(["amkt","التسويق"])}
@@ -131,6 +136,7 @@ function chrome(){
   $("#who").innerHTML=me?`${esc(me.name)} · <a href="#" id="lo" style="color:#fff">خروج</a>`:`<button class="btn sm alt" id="li">دخول / تسجيل</button>`;
   $("#vbar").innerHTML=me&&cfg.verification?.required&&me.phoneVerified===false?`<div style="background:#fdf1d9;color:#6b4500;text-align:center;padding:8px;font-size:.92rem">رقم واتساب غير مفعّل. <button class="link" id="vb">فعّله الآن</button></div>`:"";
   $("#vb")?.addEventListener("click",()=>otpModal(false));
+  if(!chrome.busy){chrome.busy=1;refreshCart().finally(()=>setTimeout(()=>chrome.busy=0,1500))}
   $("#lo")?.addEventListener("click",e=>{e.preventDefault();logout()});$("#li")?.addEventListener("click",()=>authModal("login"));
 }
 function b64u(k){const p="=".repeat((4-k.length%4)%4),r=atob((k+p).replace(/-/g,"+").replace(/_/g,"/"));return Uint8Array.from([...r].map(c=>c.charCodeAt(0)))}
@@ -186,7 +192,7 @@ async function boot(){
   chrome();render();
 }
 function wrap(fn){return async(...a)=>{try{await fn(...a)}catch(e){toast(errText(e))}}}
-function render(){const m={cr:rCr,aacc:rAAcc,amkt:rMkt,arefunds:rARefunds,awa:rAWa,invite:rInvite,deals:rDeals,orders:rOrders,support:rSupport,sdeals:rSDeals,cs:rCS,astaff:rAStaff,shome:rSHome,sorders:rSOrders,adash:rADash,apay:rAPay,adeals:rADeals,aorders:rAOrders,asettings:rASettings,store:rStore}[view]||rDeals;$("#app").innerHTML='<p class="muted">جارٍ التحميل...</p>';m().catch(e=>{$("#app").innerHTML=`<div class="panel err">${esc(errText(e))}</div>`})}
+function render(){const m={cart:rCart,cr:rCr,aacc:rAAcc,amkt:rMkt,arefunds:rARefunds,awa:rAWa,invite:rInvite,deals:rDeals,orders:rOrders,support:rSupport,sdeals:rSDeals,cs:rCS,astaff:rAStaff,shome:rSHome,sorders:rSOrders,adash:rADash,apay:rAPay,adeals:rADeals,aorders:rAOrders,asettings:rASettings,store:rStore}[view]||rDeals;$("#app").innerHTML='<p class="muted">جارٍ التحميل...</p>';m().catch(e=>{$("#app").innerHTML=`<div class="panel err">${esc(errText(e))}</div>`})}
 /* ---------- auth ---------- */
 function authModal(mode){
   const reg=mode==="register";
@@ -329,14 +335,18 @@ async function sellerModal(uid){
 let JOINED=new Set();
 async function loadJoined(){JOINED=new Set();if(role()!=="buyer")return;try{(await api("/api/v1/me/memberships")).memberships.forEach(m=>{if(!["cancelled","refunded"].includes(m.status))JOINED.add(m.dealId)})}catch{}}
 function markJoined(){document.querySelectorAll("[data-join]").forEach(b=>{if(JOINED.has(b.dataset.join)){b.textContent="انت منضم ✓ افتح طلبك";b.classList.add("alt")}})}
-async function joinModal(d){
+async function cartAdd(d){
+  modal(`<h2>${esc(d.name)}</h2><p class="sub">${egp(d.price)} للـ ${esc(d.unit)}</p><label>الكمية</label><input id="cq" type="number" min="1" max="${d.availableQuantity}" value="1"><div class="err" id="ce"></div><div class="row"><button class="btn" id="cok">أضف للسلة 🛒</button><button class="btn alt" onclick="closeModal()">إلغاء</button></div><p class="muted">طريقة الاستلام والدفع بتختارها من السلة وانت بتتمم الطلب.</p>`);
+  $("#cok").onclick=async()=>{try{await api("/api/v1/me/cart/items/"+d.id,{method:"PUT",body:{quantity:Number($("#cq").value)||1}});closeModal();toast("تمت الإضافة للسلة");await refreshCart();CARTN=-1;refreshCart()}catch(er){$("#ce").textContent=errText(er)}}}
+async function joinModal(d,opt){
   if(role()==="buyer"&&!JOINED.size)await loadJoined();
-  if(JOINED.has(d.id)){toast("انت منضم للعرض ده بالفعل. دي صفحة طلباتك.");return go("orders")}
+  if(JOINED.has(d.id)){toast("انت منضم للعرض ده بالفعل. دي صفحة طلباتك.");return go(CARTON?"cart":"orders")}
+  if(!opt?.checkout&&role()==="buyer"&&await feat("buyer_cart"))return cartAdd(d);
   let pts=0,per=100;try{const l=await api("/api/v1/me/loyalty");pts=l.points||0;per=l.profile?.loyaltyPointsPerEgp||100}catch{}
   const pm=(cfg.payment?.methods||[]);const num=pm[0]?.accountNumber||"";const site=cfg.site||{};
   if(!num){return modal(`<h2>${esc(d.name)}</h2><p>الانضمام للصفقات متوقف مؤقتًا لحين تفعيل وسيلة الدفع. جرّب لاحقًا.</p><button class="btn" onclick="closeModal()">تمام</button>`)}
   modal(`<h2>${esc(d.name)}</h2><p class="sub">${egp(d.price)} للـ ${esc(d.unit)}</p>
-  <form id="jf"><label>الكمية</label><input name="q" type="number" min="1" max="${d.availableQuantity}" value="1" required>
+  <form id="jf"><label>الكمية</label><input name="q" type="number" min="1" max="${d.availableQuantity}" value="${Math.min(opt?.qty||1,d.availableQuantity)}" required>
   <label>طريقة الاستلام</label><select name="f">${d.acceptsPickup?`<option value="self_pickup">استلام من ${esc(d.pickupLabel||"النقطة")}</option>`:""}${d.acceptsShipping&&site.delivery?.enabled!==false?'<option value="merchant_shipping">توصيل من التاجر</option>':""}</select>
   <div id="addr" style="display:none"><label>عنوان الشحن</label><input name="a"></div>
   <label>طريقة التحويل</label><select name="p">${pm.map(m=>`<option value="${esc(m.id)}">${esc(m.label)}</option>`).join("")}</select>
@@ -351,7 +361,7 @@ async function joinModal(d){
   f.onsubmit=async e=>{e.preventDefault();try{
     const key=Date.now().toString(36)+Math.random().toString(36).slice(2,18).padEnd(16,"x");
     const jr=await api(`/api/v1/deals/${d.id}/memberships`,{method:"POST",headers:{"Idempotency-Key":key},body:{quantity:Number(f.q.value),paymentMethod:f.p.value,fulfillmentMethod:f.f.value,shippingAddress:f.a.value||undefined,couponCode:f.c.value||null,loyaltyPointsToUse:f.lp?Number(f.lp.value)||0:0}});
-    JOINED.add(d.id);closeModal();if(f.p.value==="cod"){modal(`<h2 style="margin-top:0">تم تسجيل طلبك</h2><p>هنراجع الطلب ونكلمك على رقمك لتأكيده. إجمالي الطلب ${egp((Number(jr.amountMinor)||0)/100)} بتدفعه عند الاستلام.</p><div class="row"><button class="btn" id="okc">تمام</button></div>`);$("#okc").onclick=()=>{closeModal();go("orders")};return}payModal(jr,(pm.find(x=>x.id===f.p.value)||pm[0]||{}).accountNumber||num,f.p.value)}catch(er){if(er.message==="already_joined"){JOINED.add(d.id);closeModal();toast("انت منضم للعرض ده بالفعل. دي صفحة طلباتك.");return go("orders")}$("#je").textContent=errText(er)}};
+    JOINED.add(d.id);if(opt?.checkout)api("/api/v1/me/cart/items/"+d.id,{method:"DELETE"}).catch(()=>0);CARTN=-1;closeModal();if(f.p.value==="cod"){modal(`<h2 style="margin-top:0">تم تسجيل طلبك</h2><p>هنراجع الطلب ونكلمك على رقمك لتأكيده. إجمالي الطلب ${egp((Number(jr.amountMinor)||0)/100)} بتدفعه عند الاستلام.</p><div class="row"><button class="btn" id="okc">تمام</button></div>`);$("#okc").onclick=()=>{closeModal();go("orders")};return}payModal(jr,(pm.find(x=>x.id===f.p.value)||pm[0]||{}).accountNumber||num,f.p.value)}catch(er){if(er.message==="already_joined"){JOINED.add(d.id);closeModal();toast("انت منضم للعرض ده بالفعل. دي صفحة طلباتك.");return go("orders")}$("#je").textContent=errText(er)}};
 }
 /* ---------- buyer ---------- */
 const pmLabel=id=>id==="cod"?"الدفع عند الاستلام":(cfg.payment?.methods||[]).find(m=>m.id===id)?.label||({vodafone_cash:"فودافون كاش",instapay:"إنستا باي"}[id])||id||"";
@@ -359,6 +369,22 @@ const MS={pending_payment:"بانتظار الدفع",held:"مدفوع ومؤك�
 const FM={self_pickup:"استلام من نقطة التسليم",merchant_shipping:"توصيل من التاجر"};
 const PAY={cod_pending:"بانتظار تأكيد الإدارة (دفع عند الاستلام)",cod_confirmed:"دفع عند الاستلام (مؤكد)",awaiting_transfer:"بانتظار التحويل",pending_payment:"بانتظار التحويل",submitted:"الإيصال قيد المراجعة",paid:"تم الدفع",rejected:"الإيصال مرفوض",cancelled:"ملغي"};
 const FUL={not_started:"بانتظار التجهيز",preparing:"قيد التجهيز",shipped:"تم الشحن",in_transit:"في الطريق",ready_for_pickup:"جاهز للاستلام",delivered:"تم التسليم",picked_up:"تم الاستلام"};
+async function rCart(){
+  const [c,mm]=await Promise.all([api("/api/v1/me/cart"),api("/api/v1/me/memberships"),api("/api/v1/config").then(x=>cfg=x).catch(()=>0)]);
+  CARTN=-1;const num=cfg.payment?.methods?.[0]?.accountNumber||"";
+  const act=mm.memberships.filter(x=>!["cancelled","refunded","handed_over"].includes(x.status)&&!["delivered","picked_up"].includes(x.fulfillmentStatus));
+  const st=m=>{const paid=["paid","cod_confirmed"].includes(m.paymentStatus)||m.status==="held";if(!paid)return m.paymentStatus==="submitted"?["الإيصال قيد المراجعة","#b36b00"]:["مستنية دفع","#b36b00"];return (m.fundedQty!=null&&m.moq&&m.fundedQty<m.moq)?["مدفوعة · مستنية اكتمال الجروب","#0a6"]:["مدفوعة","#0a6"]};
+  const tot=c.items.reduce((a,i)=>a+i.price*i.quantity,0)+act.reduce((a,m)=>a+Number(m.total||0),0);
+  const paidT=act.filter(m=>st(m)[0].startsWith("مدفوعة")).reduce((a,m)=>a+Number(m.total||0),0);
+  $("#app").innerHTML=`<h1>🛒 سلتي</h1><div class="panel"><b>الإجمالي: ${egp(tot)}</b><div class="muted">مدفوع ${egp(paidT)} · متبقي ${egp(tot-paidT)}</div></div>
+  ${c.items.length?`<h3>لسه ماتممتش الطلب</h3>`+c.items.map(i=>`<div class="panel"><b>${esc(i.emoji||"")} ${esc(i.name)}</b> × ${i.quantity}<div class="muted">${egp(i.price*i.quantity)} · ${esc(i.sellerName||"")}</div><div style="color:#b36b00">مستنية اكتمال الجروب (${i.committedQuantity}/${i.moq})</div><div class="row" style="margin-top:8px"><button class="btn sm" data-co="${esc(i.dealId)}">إتمام الطلب (استلام ودفع)</button><button class="btn alt sm" data-rm="${esc(i.dealId)}">حذف</button></div></div>`).join(""):""}
+  ${act.length?`<h3>طلبات تمت</h3>`+act.map(m=>{const [t,col]=st(m);const canPay=m.status==="pending_payment"&&["pending_payment","awaiting_transfer","rejected"].includes(m.paymentStatus||"pending_payment");return `<div class="panel"><b>${esc(m.emoji||"")} ${esc(m.name)}</b> × ${m.quantity}<div class="muted">${egp(m.total)} · ${esc(FM[m.fulfillmentMethod]||"")}</div><div style="color:${col}"><b>${t}</b></div><div class="row" style="margin-top:8px">${canPay?`<button class="btn sm" data-rc="${esc(m.membershipId)}">ارفع إيصال التحويل</button>`:""}<button class="btn alt sm" data-go-o>تفاصيل الطلب</button></div></div>`}).join(""):""}
+  ${!c.items.length&&!act.length?`<div class="panel">السلة فاضية. اضغط "انضم" على أي صفقة وهتتضاف هنا.</div>`:""}`;
+  document.querySelectorAll("[data-co]").forEach(b=>b.onclick=()=>{const i=c.items.find(x=>x.dealId===b.dataset.co);if(i)joinModal(i,{checkout:true,qty:i.quantity})});
+  document.querySelectorAll("[data-rm]").forEach(b=>b.onclick=wrap(async()=>{await api("/api/v1/me/cart/items/"+b.dataset.rm,{method:"DELETE"});toast("تم الحذف");render()}));
+  document.querySelectorAll("[data-rc]").forEach(b=>b.onclick=()=>receiptModal(b.dataset.rc));
+  document.querySelectorAll("[data-go-o]").forEach(b=>b.onclick=()=>go("orders"));
+  refreshCart()}
 async function rOrders(){
   const [{memberships}]=await Promise.all([api("/api/v1/me/memberships"),api("/api/v1/config").then(c=>cfg=c).catch(()=>0)]);
   const num=cfg.payment?.methods?.[0]?.accountNumber||"";
@@ -607,6 +633,7 @@ async function rASettings(){
     ${sw("share_deal","مشاركة العرض على واتساب برابط وصورة جاهزة")}
     ${sw("telegram_report","تقرير يومي للأدمن على تليجرام",`<div class="row"><label>رقم الشات (chat id)</label><input id="tg_c" value="${esc(F.telegram_report?.config?.chatId||"")}" dir="ltr" style="width:160px"><label>الساعة (توقيت القاهرة)</label><input id="tg_h" type="number" min="0" max="23" value="${F.telegram_report?.config?.hour??21}" style="width:70px"></div><div class="row"><label>توكن البوت</label><input id="tg_t" type="password" placeholder="${F.telegram_report?.config?.tokenSaved?"محفوظ ✓ (اتركه فارغًا للإبقاء)":"الصق التوكن"}" dir="ltr" style="width:220px" autocomplete="off"><button type="button" class="btn alt sm" id="tg_x">إرسال تقرير الآن</button></div><p class="muted">أنشئ بوت من @BotFather ثم ابعت له أي رسالة، ورقم الشات بيتعرف تلقائيًا.</p>`)}
     ${sw("loyalty_tiers","مستويات الولاء (برونزي، فضي، ذهبي) مع مكافأة نقاط",`<label>المستويات (سطر لكل مستوى: الاسم | الحد الأدنى للنقاط | نسبة مكافأة %)</label><textarea id="lt_t" rows="3">${esc((F.loyalty_tiers?.config?.tiers||[]).map(t=>`${t.name} | ${t.minPoints} | ${t.bonusPercent}`).join("\n"))}</textarea>`)}
+    ${sw("buyer_cart","سلة المشتري (الانضمام يضيف للسلة، وإتمام الطلب واختيار الاستلام والدفع من السلة)",`<p class="muted">لو اتقفلت، الانضمام يرجع مباشرة بنافذة الاستلام والدفع زي الأول.</p>`)}
     ${sw("seller_payouts","لوحة أرباح البائع وطلبات السحب",`<div class="row"><label>رسوم المنصة %</label><input id="sp_f" type="number" min="0" max="50" step="0.5" value="${F.seller_payouts?.config?.feePercent??0}" style="width:80px"><label>أقل مبلغ للسحب (جنيه)</label><input id="sp_m" type="number" min="1" value="${F.seller_payouts?.config?.minEgp??100}" style="width:100px"></div>`)}
     ${sw("courier_dispatch","توصيل بطيار خارجي أو شركة (تعيين وقبول/رفض تلقائي)",`<label>شركات التوصيل (سطر لكل شركة)</label><textarea id="cd_c" rows="3">${esc((F.courier_dispatch?.config?.companies||[]).join("\n"))}</textarea><div class="row"><label>مهلة رد الطيار (دقائق) قبل الانتقال للتالي</label><input id="cd_m" type="number" min="1" max="120" value="${F.courier_dispatch?.config?.offerMinutes??10}" style="width:80px"></div><p class="muted">الإشعار push مجاني. الربط المباشر بـ API شركة شحن يحتاج حساب تاجر عند الشركة.</p>`)}
     <div id="pyo"></div><button class="btn" id="fsave">حفظ الميزات</button>`;
@@ -615,7 +642,7 @@ async function rASettings(){
     $("#tds").onclick=wrap(async()=>{const tiers=$("#tdt").value.split("\n").map(x=>x.split("|").map(y=>y.trim())).filter(a=>a[0]).map(a=>({minQty:Number(a[0]),price:Number(a[1])}));await api(`/api/v1/admin/deals/${$("#tdl").value}/tiers`,{method:"PUT",body:{tiers}});toast("تم حفظ الشرايح")});
     $("#tg_x").onclick=wrap(async()=>{const r=await api("/api/v1/admin/telegram/test",{method:"POST",body:{}});toast(r.sent?"تم إرسال التقرير":({no_token:"احفظ التوكن أولًا",no_chat:"ابعت أي رسالة للبوت أولًا"}[r.reason]||"لم يُرسل"))});
     $("#fsave").onclick=wrap(async()=>{const on=k=>document.querySelector(`[data-ft="${k}"]`).checked;const put=(k,config)=>api("/api/v1/admin/features/"+k,{method:"PATCH",body:{enabled:on(k),config}});
-      await Promise.all([put("tier_pricing"),put("cod_lock",{maxFailed:Number($("#cl_n").value)}),put("seller_ratings"),put("share_deal"),put("telegram_report",{chatId:$("#tg_c").value,hour:Number($("#tg_h").value),botToken:$("#tg_t").value}),put("loyalty_tiers",{tiers:$("#lt_t").value.split("\n").map(x=>x.split("|").map(y=>y.trim())).filter(a=>a[0]).map(a=>({name:a[0],minPoints:Number(a[1])||0,bonusPercent:Number(a[2])||0}))}),put("courier_dispatch",{companies:$("#cd_c").value.split("\n").map(x=>x.trim()).filter(Boolean),offerMinutes:Number($("#cd_m").value)}),put("seller_payouts",{feePercent:Number($("#sp_f").value),minEgp:Number($("#sp_m").value)})]);toast("تم الحفظ")})}).catch(()=>{});
+      await Promise.all([put("tier_pricing"),put("buyer_cart"),put("cod_lock",{maxFailed:Number($("#cl_n").value)}),put("seller_ratings"),put("share_deal"),put("telegram_report",{chatId:$("#tg_c").value,hour:Number($("#tg_h").value),botToken:$("#tg_t").value}),put("loyalty_tiers",{tiers:$("#lt_t").value.split("\n").map(x=>x.split("|").map(y=>y.trim())).filter(a=>a[0]).map(a=>({name:a[0],minPoints:Number(a[1])||0,bonusPercent:Number(a[2])||0}))}),put("courier_dispatch",{companies:$("#cd_c").value.split("\n").map(x=>x.trim()).filter(Boolean),offerMinutes:Number($("#cd_m").value)}),put("seller_payouts",{feePercent:Number($("#sp_f").value),minEgp:Number($("#sp_m").value)})]);toast("تم الحفظ")})}).catch(()=>{});
   api("/api/v1/admin/sms").then(c=>{const box=$("#smp");if(!box)return;
     box.innerHTML=`<h2 style="margin-top:0">📲 تأكيد فودافون كاش التلقائي</h2><form id="smf"><label class="row" style="gap:8px"><input type="checkbox" name="en" style="width:auto"> مفعّل</label><label>اسم المرسل يحتوي على</label><input name="sf" maxlength="60"><label>مهلة المطابقة (دقائق)</label><input name="wm" type="number" min="5" max="240"><div style="margin-top:8px"><button class="btn">حفظ</button> <button type="button" class="btn alt" id="rot">تغيير المفتاح السري</button></div></form>
     <p class="muted">رابط الاستقبال (ضعه في تطبيق تحويل الرسائل على الموبايل الثانوي):</p><div dir="ltr" style="word-break:break-all;font-size:12px;background:#f4f4f4;padding:6px">${location.origin}/api/v1/sms/webhook?key=${esc(c.secret||"(احفظ أولًا)")}</div>

@@ -499,7 +499,8 @@ export class DealRepository {
               m.fulfillment_status, m.carrier_name, m.tracking_number, m.tracking_url,
               payment.status AS payment_status, payment.payment_method, payment.review_note AS payment_review_note,
               m.fulfillment_note, p.name, p.category, p.emoji, p.unit_label AS unit,
-              d.ends_at, d.moq, d.pickup_label, sp.business_name AS seller_name, m.pickup_code
+              d.ends_at, d.moq, d.pickup_label, sp.business_name AS seller_name, m.pickup_code,
+              COALESCE((SELECT sum(x.quantity) FROM deal_memberships x WHERE x.deal_id = d.id AND x.status IN ('held','handed_over')), 0)::int AS funded_qty
        FROM deal_memberships m
        JOIN deals d ON d.id = m.deal_id
         JOIN products p ON p.id = d.product_id
@@ -531,6 +532,7 @@ export class DealRepository {
       unit: row.unit,
       endsAt: row.ends_at,
       moq: row.moq,
+      fundedQty: row.funded_qty,
       sellerName: row.seller_name,
       fulfillmentMethod: row.fulfillment_method,
       shippingAddress: row.shipping_address,
