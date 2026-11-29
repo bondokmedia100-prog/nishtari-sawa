@@ -706,6 +706,7 @@ app.patch("/api/v1/seller/orders/:membershipId/fulfillment", async (request, rep
   return reply.send(await repository.setFulfillment({
     membershipId: request.params.membershipId,
     ownerUserId: identity.sub,
+    pickupCode: request.body?.pickupCode,
     ...fulfillmentUpdate(request.body),
   }))
 })

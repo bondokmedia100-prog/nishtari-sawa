@@ -482,7 +482,7 @@ export class DealRepository {
               m.fulfillment_status, m.carrier_name, m.tracking_number, m.tracking_url,
               payment.status AS payment_status, payment.payment_method, payment.review_note AS payment_review_note,
               m.fulfillment_note, p.name, p.category, p.emoji, p.unit_label AS unit,
-              d.ends_at, d.moq, d.pickup_label, sp.business_name AS seller_name
+              d.ends_at, d.moq, d.pickup_label, sp.business_name AS seller_name, m.pickup_code
        FROM deal_memberships m
        JOIN deals d ON d.id = m.deal_id
         JOIN products p ON p.id = d.product_id
@@ -518,6 +518,7 @@ export class DealRepository {
       fulfillmentMethod: row.fulfillment_method,
       shippingAddress: row.shipping_address,
       fulfillmentStatus: row.fulfillment_status,
+      pickupCode: row.status === "held" ? (row.pickup_code ?? null) : null,
       carrierName: row.carrier_name,
       trackingNumber: row.tracking_number,
       trackingUrl: row.tracking_url,
@@ -887,7 +888,7 @@ export class DealRepository {
     }
   }
 
-  async setFulfillment({ membershipId, ownerUserId, status, carrierName, trackingNumber, trackingUrl, note }) {
+  async setFulfillment({ membershipId, ownerUserId, status, carrierName, trackingNumber, trackingUrl, note, pickupCode }) {
     const client = await this.pool.connect()
     try {
       await client.query("BEGIN")
@@ -896,7 +897,8 @@ export class DealRepository {
                 m.fulfillment_method, m.buyer_id,
                 m.fulfillment_status, m.buyer_total_minor,
                 p.name,
-                m.tracking_number, m.tracking_url
+                m.tracking_number, m.tracking_url, m.pickup_code, d.moq,
+                COALESCE((SELECT sum(x.quantity) FROM deal_memberships x WHERE x.deal_id = d.id AND x.status IN ('held','handed_over')), 0)::int AS funded_qty
          FROM deal_memberships m
          LEFT JOIN payments payment ON payment.membership_id = m.id
          JOIN deals d ON d.id = m.deal_id
@@ -913,6 +915,13 @@ export class DealRepository {
        }
        if (order.order_status !== "held" || order.payment_status !== "paid") throw httpError(409, "order_not_fulfillable")
       const previousStatus = order.fulfillment_status
+      if (ownerUserId) {
+        if (Number(order.funded_qty) < Number(order.moq)) throw httpError(409, "deal_not_funded_yet")
+        if (status === "picked_up" || status === "delivered") {
+          const given = String(pickupCode ?? "").trim()
+          if (!order.pickup_code || given !== order.pickup_code) throw httpError(400, "pickup_code_invalid")
+        }
+      }
       const shippingStatuses = new Set(["preparing", "shipped", "in_transit", "delivered"])
       const pickupStatuses = new Set(["preparing", "ready_for_pickup", "picked_up"])
       if (!(order.fulfillment_method === "merchant_shipping" ? shippingStatuses : pickupStatuses).has(status)) {
