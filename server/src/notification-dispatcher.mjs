@@ -180,9 +180,9 @@ async function deliverPush(pool, event, fetcher) {
 }
 
 async function deliverWhatsApp(pool, event) {
-  const { rows } = await pool.query("SELECT phone, is_active, phone_verified_at FROM users WHERE id = $1", [event.user_id])
+  const { rows } = await pool.query("SELECT phone, is_active, phone_verified_at, seed_tag FROM users WHERE id = $1", [event.user_id])
   const user = rows[0]
-  if (!user?.is_active || !user.phone || !user.phone_verified_at || !event.payload?.text) {
+  if (!user?.is_active || user.seed_tag || !user.phone || !user.phone_verified_at || !event.payload?.text) {
     await pool.query(
       "UPDATE notification_outbox SET suppressed_at = now(), locked_at = NULL, last_error = 'suppressed:no_verified_phone', payload = '{}'::jsonb WHERE id = $1",
       [event.id],

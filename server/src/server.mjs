@@ -127,7 +127,7 @@ app.get("/api/info", async (_request, reply) => reply.send({
   service: "Nishtari Sawa API",
   status: "ok",
   health: "/health",
-  nearbyDeals: "/api/v1/deals/nearby?lat=30.0444&lng=31.2357&radius_km=2",
+  nearbyDeals: "/api/v1/deals/nearby?lat=31.1335&lng=30.646&radius_km=4",
 }))
 
 app.get("/health", async (_request, reply) => {
@@ -518,8 +518,8 @@ app.get("/api/v1/deals/nearby", async (request, reply) => {
   const radiusKm = Number(request.query.radius_km ?? 2)
   const coordinates = parseEgyptianLocation({ latitude, longitude })
   if (coordinates.error) return reply.code(400).send({ error: coordinates.error })
-  if (!Number.isFinite(radiusKm) || radiusKm < 1 || radiusKm > 3) {
-    return reply.code(400).send({ error: "radius_must_be_between_1_and_3_km" })
+  if (!Number.isFinite(radiusKm) || radiusKm < 1 || radiusKm > 5) {
+    return reply.code(400).send({ error: "radius_must_be_between_1_and_5_km" })
   }
   const deals = await repository.nearby({ latitude, longitude, radiusKm })
   return reply.send({ deals })
@@ -714,7 +714,7 @@ app.post("/api/v1/seller/deals", { bodyLimit: 512 * 1024 }, async (request, repl
   const suppliedCoordinates = [body.latitude, body.longitude].some((value) => value !== undefined && value !== null && value !== "")
   const coordinates = suppliedCoordinates
     ? parseEgyptianLocation({ latitude: body.latitude, longitude: body.longitude })
-    : { location: { latitude: 30.0444, longitude: 31.2357 } }
+    : { location: { latitude: 31.1335, longitude: 30.646 } }
   const latitude = coordinates.location?.latitude
   const longitude = coordinates.location?.longitude
   const endsAt = new Date(body.endsAt ?? Date.now() + 30 * 24 * 60 * 60 * 1000)
@@ -1093,6 +1093,16 @@ app.patch("/api/v1/admin/settings", async (request, reply) => {
   return reply.send({ settings: await repository.updateAppSettings(request.body?.settings, identity.sub) })
 })
 
+app.get("/api/v1/admin/seed", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  return reply.send(await repository.seedSummary())
+})
+
+app.delete("/api/v1/admin/seed", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  return reply.send(await repository.wipeSeed())
+})
+
 app.patch("/api/v1/admin/deals/:dealId", async (request, reply) => {
   const identity = await requireAuthenticated(request, "admin")
   if (!isUuid(request.params.dealId)) return reply.code(400).send({ error: "invalid_deal_id" })
@@ -1145,9 +1155,10 @@ app.patch("/api/v1/admin/users/:userId", async (request, reply) => {
 
 app.post("/api/v1/deals/:dealId/memberships", async (request, reply) => {
   const identity = await requireAuthenticated(request, "buyer")
+  if (!isUuid(request.params.dealId)) return reply.code(400).send({ error: "invalid_deal_id" })
+  if (await repository.isShowcaseDeal(request.params.dealId)) return reply.code(409).send({ error: "deal_unavailable" })
   if (await requirePaymentNumber(reply)) return
   if (await requireVerifiedPhone(identity, reply)) return
-  if (!isUuid(request.params.dealId)) return reply.code(400).send({ error: "invalid_deal_id" })
   const requestKey = request.headers["idempotency-key"]
   if (typeof requestKey !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(requestKey)) {
     return reply.code(400).send({ error: "idempotency_key_required" })

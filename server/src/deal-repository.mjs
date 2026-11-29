@@ -1415,6 +1415,61 @@ export class DealRepository {
     }
   }
 
+  async isShowcaseDeal(dealId) {
+    const { rowCount } = await this.pool.query(
+      "SELECT 1 FROM deals d JOIN supplier_profiles sp ON sp.id = d.supplier_id JOIN users u ON u.id = sp.user_id WHERE d.id = $1 AND u.seed_tag = 'demo'",
+      [dealId],
+    )
+    return rowCount > 0
+  }
+
+  async seedSummary() {
+    const { rows } = await this.pool.query(
+      `SELECT count(*) FILTER (WHERE seed_tag = 'demo')::int AS demo_sellers,
+              count(*) FILTER (WHERE seed_tag = 'tester')::int AS tester_accounts,
+              (SELECT count(*)::int FROM deals d JOIN supplier_profiles sp ON sp.id = d.supplier_id JOIN users u ON u.id = sp.user_id WHERE u.seed_tag IS NOT NULL) AS deals
+       FROM users WHERE seed_tag IS NOT NULL`,
+    )
+    return rows[0]
+  }
+
+  async wipeSeed() {
+    const client = await this.pool.connect()
+    try {
+      await client.query("BEGIN")
+      const ids = (await client.query("SELECT id FROM users WHERE seed_tag IS NOT NULL")).rows.map((r) => r.id)
+      if (!ids.length) { await client.query("COMMIT"); return { removedUsers: 0 } }
+      const mem = "SELECT id FROM deal_memberships WHERE buyer_id = ANY($1) OR deal_id IN (SELECT d.id FROM deals d JOIN supplier_profiles sp ON sp.id = d.supplier_id WHERE sp.user_id = ANY($1))"
+      const steps = [
+        `DELETE FROM payments WHERE membership_id IN (${mem})`,
+        `DELETE FROM product_reviews WHERE membership_id IN (${mem}) OR buyer_id = ANY($1)`,
+        "DELETE FROM loyalty_ledger WHERE buyer_id = ANY($1)",
+        "DELETE FROM coupon_redemptions WHERE buyer_id = ANY($1)",
+        "DELETE FROM notification_outbox WHERE user_id = ANY($1)",
+        "DELETE FROM support_tickets WHERE user_id = ANY($1)",
+        "DELETE FROM cart_items WHERE buyer_id = ANY($1)",
+        "DELETE FROM push_devices WHERE user_id = ANY($1)",
+        "DELETE FROM social_identities WHERE user_id = ANY($1)",
+        "DELETE FROM phone_verifications WHERE user_id = ANY($1)",
+        `DELETE FROM deal_memberships WHERE id IN (${mem})`,
+        "DELETE FROM deals WHERE supplier_id IN (SELECT id FROM supplier_profiles WHERE user_id = ANY($1))",
+        "DELETE FROM leader_profiles WHERE user_id = ANY($1)",
+        "DELETE FROM products WHERE supplier_id IN (SELECT id FROM supplier_profiles WHERE user_id = ANY($1))",
+        "DELETE FROM supplier_profiles WHERE user_id = ANY($1)",
+        "UPDATE users SET referred_by = NULL WHERE referred_by = ANY($1)",
+        "DELETE FROM users WHERE id = ANY($1)",
+      ]
+      for (const sql of steps) await client.query(sql, [ids])
+      await client.query("COMMIT")
+      return { removedUsers: ids.length }
+    } catch (error) {
+      await client.query("ROLLBACK")
+      throw error
+    } finally {
+      client.release()
+    }
+  }
+
   async reviewDeal(dealId, action) {
     const status = action === "approve" || action === "activate" ? "active" : "cancelled"
     const client = await this.pool.connect()
