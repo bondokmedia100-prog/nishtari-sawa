@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>توصيل طلب | نشتري سوا</title>
+<style>body{font-family:system-ui,Tahoma,sans-serif;margin:0;background:#f5f5f2;color:#1b1b1b}main{max-width:520px;margin:0 auto;padding:16px}.p{background:#fff;border-radius:12px;padding:14px;margin:10px 0;box-shadow:0 1px 3px #0002}button{font:inherit;padding:12px 16px;border:0;border-radius:10px;background:#0a7d4b;color:#fff;margin:4px 4px 0 0;cursor:pointer}button.r{background:#b3261e}input{font:inherit;padding:10px;width:100%;box-sizing:border-box;margin-top:6px;border:1px solid #ccc;border-radius:8px}.m{color:#666;font-size:.9em}a{color:#0a7d4b}</style></head>
+<body><main><h1>🛵 توصيل طلب</h1><div id="a">جارٍ التحميل...</div></main>
+<script>
+const T=location.pathname.split("/").pop();const $=s=>document.querySelector(s);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const ERR={invalid_transition:"الخطوة دي مش متاحة دلوقتي",pickup_code_invalid:"كود الاستلام غلط",not_found:"الرابط غير صالح أو التوصيل متوقف"};
+async function call(p,o){const r=await fetch(p,o?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(o)}:undefined);const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(ERR[j.error]||j.error||"حصل خطأ");return j}
+async function load(){try{const d=await call("/api/v1/courier/"+T),o=d.order;
+$("#a").innerHTML=`<div class="p"><b>${esc(o.product)}</b><div class="m">الحالة: ${esc(d.statusLabel)}</div></div>
+<div class="p"><div>المشتري: ${esc(o.buyerName||"")}</div><div>التليفون: ${o.buyerPhone?`<a dir="ltr" href="tel:${esc(o.buyerPhone)}">${esc(o.buyerPhone)}</a>`:"-"}</div><div>العنوان: ${esc(o.address)}</div>${o.collectEgp?`<div><b>المطلوب تحصيله: ${o.collectEgp} ج.م</b></div>`:""}</div>
+<div class="p">${d.next.map(n=>`<button class="${n.status==="failed"?"r":""}" data-s="${n.status}">${esc(n.label)}</button>`).join("")||'<span class="m">لا توجد خطوات أخرى.</span>'}<div id="c" hidden><input id="code" inputmode="numeric" placeholder="كود الاستلام من المشتري" dir="ltr"></div><div id="e" style="color:#b3261e"></div></div>`;
+document.querySelectorAll("[data-s]").forEach(b=>b.onclick=async()=>{const s=b.dataset.s;const body={status:s};if(s==="delivered"){$("#c").hidden=false;const c=$("#code").value.trim();if(!c){$("#code").focus();return}body.pickupCode=c}if(s==="failed"){const n=prompt("سبب تعذر التسليم");if(n===null)return;body.note=n}
+try{await call("/api/v1/courier/"+T+"/status",body);load()}catch(e){$("#e").textContent=e.message}})}catch(e){$("#a").innerHTML='<div class="p">'+esc(e.message)+'</div>'}}
+load();setInterval(()=>{if(!document.hidden&&!$("#code")?.value)load()},30000);
+</script></body></html>

@@ -1,4 +1,5 @@
 import { sendReport, startTelegramScheduler } from "./telegram.mjs"
+import { registerCourier } from "./courier.mjs"
 import { sellerEarnings, applyTiers, codFailedCount, flag } from "./features.mjs"
 import Fastify from "fastify"
 import pg from "pg"
@@ -180,7 +181,7 @@ app.get("/api/v1/config", async (_request, reply) => {
     programProfile: await repository.programProfile(),
     extra: await (async () => { const e = await repository.programExtra(); return { supportPhone: e.supportPhone, supportHours: e.supportHours, referralDiscountPercent: e.referralDiscountPercent } })(),
     verification: { required: waConfigured() },
-    site: await (async () => { const o = await siteOptions(); return { joinTerms: o.joinTerms, cancellationPolicy: o.cancellationPolicy, pickupMethods: o.pickupMethods.filter((m) => m.enabled), delivery: o.delivery, cod: o.cod } })(),
+    site: await (async () => { const o = await siteOptions(); const promoNow = (await pool.query("SELECT value FROM site_options WHERE key = 'promoBanner'")).rows[0]?.value ?? null; return { joinTerms: o.joinTerms, cancellationPolicy: o.cancellationPolicy, pickupMethods: o.pickupMethods.filter((m) => m.enabled), delivery: o.delivery, cod: o.cod, promo: promoNow } })(),
     payment: await (async () => { const methods = await manualPaymentMethodsNow(); return { configured: methods.length > 0, methods } })(),
   })
 })
@@ -693,7 +694,7 @@ app.get("/api/v1/flash", async (request, reply) => {
   return reply.send({ offers: rows.filter((r) => r.usage_limit === null || r.used < r.usage_limit).map((r) => ({ id: r.id, title: r.title, code: r.code, percent: r.value / 100, maxDiscountEgp: r.max_discount_minor ? Number(r.max_discount_minor) / 100 : null, endsAt: r.ends_at })) })
 })
 app.get("/api/v1/admin/flash", async (request, reply) => {
-  await requireAuthenticated(request, "admin")
+  await requirePerm(request, "marketing_flash")
   const { rows } = await pool.query(
     `SELECT f.id, f.title, f.enabled, c.code, c.value, c.max_discount_minor, c.usage_limit, c.starts_at, c.ends_at,
             (SELECT count(*)::int FROM coupon_redemptions r WHERE r.coupon_id = c.id) AS used
@@ -701,7 +702,7 @@ app.get("/api/v1/admin/flash", async (request, reply) => {
   return reply.send({ offers: rows })
 })
 app.post("/api/v1/admin/flash", async (request, reply) => {
-  const identity = await requireAuthenticated(request, "admin")
+  const identity = await requirePerm(request, "marketing_flash")
   const b = request.body ?? {}
   const title = String(b.title ?? "").trim().slice(0, 60)
   const percent = Math.floor(Number(b.percent))
@@ -722,7 +723,7 @@ app.post("/api/v1/admin/flash", async (request, reply) => {
   return reply.send({ ok: true, code })
 })
 app.patch("/api/v1/admin/flash/:id", async (request, reply) => {
-  await requireAuthenticated(request, "admin")
+  await requirePerm(request, "marketing_flash")
   if (!isUuid(request.params.id)) return reply.code(400).send({ error: "invalid_id" })
   await pool.query("UPDATE flash_offers SET enabled = $2 WHERE id = $1", [request.params.id, request.body?.enabled === true])
   return reply.send({ ok: true })
@@ -777,7 +778,7 @@ app.post("/api/v1/admin/orders/:membershipId/message", async (request, reply) =>
   } catch (e) { await client.query("ROLLBACK").catch(() => {}); throw e } finally { client.release() }
 })
 
-const FLAG_KEYS = ["tier_pricing", "share_deal", "cod_lock", "seller_ratings", "telegram_report", "loyalty_tiers", "seller_payouts"]
+const FLAG_KEYS = ["tier_pricing", "share_deal", "cod_lock", "seller_ratings", "telegram_report", "loyalty_tiers", "seller_payouts", "courier_dispatch"]
 app.get("/api/v1/me/cod-status", async (request, reply) => {
   const identity = requireRole(authenticated(request), "buyer")
   const lock = await flag(pool, "cod_lock")
@@ -787,7 +788,7 @@ app.get("/api/v1/me/cod-status", async (request, reply) => {
 })
 
 app.get("/api/v1/features", async (request, reply) => {
-  const { rows } = await pool.query("SELECT key, enabled, config FROM feature_flags WHERE key IN ('tier_pricing','share_deal','seller_ratings','loyalty_tiers','seller_payouts')")
+  const { rows } = await pool.query("SELECT key, enabled, config FROM feature_flags WHERE key IN ('tier_pricing','share_deal','seller_ratings','loyalty_tiers','seller_payouts','courier_dispatch')")
   return reply.send({ features: Object.fromEntries(rows.map((r) => [r.key, { enabled: r.enabled, config: r.key === "loyalty_tiers" ? r.config : {} }])) })
 })
 app.get("/api/v1/admin/features", async (request, reply) => {
@@ -804,6 +805,7 @@ app.patch("/api/v1/admin/features/:key", async (request, reply) => {
   if (b.config && typeof b.config === "object") {
     const c = b.config
     if (request.params.key === "cod_lock") config = { maxFailed: Math.max(1, Math.min(10, Math.floor(Number(c.maxFailed) || 2))) }
+    else if (request.params.key === "courier_dispatch") config = { companies: (Array.isArray(c.companies) ? c.companies : []).map((x) => String(x).trim().slice(0, 40)).filter(Boolean).slice(0, 20), offerMinutes: Math.max(1, Math.min(120, Math.floor(Number(c.offerMinutes) || 10))) }
     else if (request.params.key === "seller_payouts") config = { feePercent: Math.max(0, Math.min(50, Number(c.feePercent) || 0)), minEgp: Math.max(1, Math.min(100000, Math.floor(Number(c.minEgp) || 100))) }
     else if (request.params.key === "loyalty_tiers") config = { tiers: (Array.isArray(c.tiers) ? c.tiers : []).slice(0, 6).map((t) => ({ name: String(t.name ?? "").slice(0, 30), minPoints: Math.max(0, Math.floor(Number(t.minPoints) || 0)), bonusPercent: Math.max(0, Math.min(50, Number(t.bonusPercent) || 0)) })).filter((t) => t.name).sort((a, b2) => a.minPoints - b2.minPoints) }
     else if (request.params.key === "telegram_report") config = { ...cur.config, chatId: String(c.chatId ?? "").trim().slice(0, 40), hour: Math.max(0, Math.min(23, Math.floor(Number(c.hour) || 21))) }
@@ -933,13 +935,13 @@ app.post("/api/v1/wheel/spin", async (request, reply) => {
   return reply.send({ index, label: prize.label, percent: prize.percent, couponCode: code, expiresAt: expires, maxDiscountEgp: cfgW.maxDiscountEgp })
 })
 app.get("/api/v1/admin/wheel", async (request, reply) => {
-  await requireAuthenticated(request, "admin")
+  await requirePerm(request, "marketing_wheel")
   const { rows } = await pool.query("SELECT prize_label, percent, coupon_code, created_at, left(contact, 3) || '***' AS who FROM wheel_spins ORDER BY created_at DESC LIMIT 30")
   const { rows: cnt } = await pool.query("SELECT count(*)::int AS spins, count(*) FILTER (WHERE percent > 0)::int AS wins FROM wheel_spins")
   return reply.send({ config: await wheelConfig(), stats: cnt[0], recent: rows })
 })
 app.patch("/api/v1/admin/wheel", async (request, reply) => {
-  await requireAuthenticated(request, "admin")
+  await requirePerm(request, "marketing_wheel")
   const b = request.body ?? {}
   const prizes = (Array.isArray(b.prizes) ? b.prizes : []).slice(0, 12).map((p) => ({ label: String(p?.label ?? "").trim().slice(0, 40), percent: Math.max(0, Math.min(90, Math.floor(Number(p?.percent) || 0))), weight: Math.max(0, Math.min(1000, Math.floor(Number(p?.weight) || 0))) })).filter((p) => p.label && p.weight > 0)
   if (prizes.length < 2 && b.enabled === true) return reply.code(400).send({ error: "wheel_needs_two_prizes" })
@@ -1563,12 +1565,12 @@ app.patch("/api/v1/admin/sellers/:sellerUserId/trust", async (request, reply) =>
 })
 
 app.get("/api/v1/admin/coupons", async (request, reply) => {
-  await requireAuthenticated(request, "admin")
+  await requirePerm(request, "marketing_coupons")
   return reply.send({ coupons: await repository.adminCoupons() })
 })
 
 app.post("/api/v1/admin/coupons", async (request, reply) => {
-  const identity = await requireAuthenticated(request, "admin")
+  const identity = await requirePerm(request, "marketing_coupons")
   const body = request.body ?? {}
   const code = typeof body.code === "string" ? body.code.trim().toUpperCase() : ""
   const discountType = body.discountType
@@ -1608,7 +1610,7 @@ app.post("/api/v1/admin/coupons", async (request, reply) => {
 })
 
 app.patch("/api/v1/admin/coupons/:couponId", async (request, reply) => {
-  await requireAuthenticated(request, "admin")
+  await requirePerm(request, "marketing_coupons")
   if (!isUuid(request.params.couponId) || typeof request.body?.enabled !== "boolean") {
     return reply.code(400).send({ error: "valid_coupon_status_required" })
   }
@@ -1621,7 +1623,7 @@ app.patch("/api/v1/admin/settings", async (request, reply) => {
 })
 
 app.post("/api/v1/admin/broadcast", async (request, reply) => {
-  const identity = await requireAuthenticated(request, "admin")
+  const identity = await requirePerm(request, "marketing_broadcast")
   const title = String(request.body?.title ?? "").trim()
   const body = String(request.body?.body ?? "").trim()
   if (title.length < 2 || title.length > 60 || body.length < 2 || body.length > 200) return reply.code(400).send({ error: "invalid_broadcast" })
@@ -1745,7 +1747,7 @@ function authenticated(request) {
   return verifyToken(request.headers.authorization, jwtSecret)
 }
 
-const STAFF_PERMS = ["orders_view", "orders_manage", "payments_review", "support_chat", "message_buyers"]
+const STAFF_PERMS = ["orders_view", "orders_manage", "payments_review", "support_chat", "message_buyers", "marketing_broadcast", "marketing_coupons", "marketing_flash", "marketing_wheel", "marketing_texts", "view_stats"]
 async function requirePerm(request, perm) {
   const identity = requireRole(authenticated(request), "admin", "staff")
   const { rows } = await pool.query("SELECT role, is_active, staff_permissions FROM users WHERE id = $1", [identity.sub])
@@ -1883,6 +1885,7 @@ function isUuid(value) {
   return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
 }
 
+registerCourier(app, { pool, repository, requirePerm, requireAuthenticated, isUuid, normalizePhone, normalizeEmail, validEmail, STAFF_PERMS })
 const port = Number(process.env.PORT ?? 3000)
 await app.listen({ host: "0.0.0.0", port })
 startTelegramScheduler(pool, app.log)
