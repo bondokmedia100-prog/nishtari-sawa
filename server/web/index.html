@@ -47,7 +47,11 @@ table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(-
 html{-webkit-text-size-adjust:100%}*{touch-action:manipulation;-webkit-tap-highlight-color:transparent}img,svg{max-width:100%}body{overflow-x:hidden}
 .brand{font-size:1.7rem;gap:12px}.mark{width:56px!important;height:56px!important;border-radius:0!important;background:none!important}.mark svg{width:56px;height:56px;border-radius:14px}
 .bar{max-width:1280px;padding:12px 24px}main{max-width:1280px;padding:28px 24px 70px}.grid{grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:18px}
-@media(max-width:700px){.brand{font-size:1.25rem}.mark,.mark svg{width:40px!important;height:40px!important}.bar{padding:8px 12px;gap:8px}main{padding:14px 12px 60px}.grid{grid-template-columns:1fr}nav{width:100%;overflow-x:auto;white-space:nowrap}input,select,textarea{font-size:16px}}
+@media(max-width:700px){.brand{font-size:1.25rem}.mark,.mark svg{width:40px!important;height:40px!important}.bar{padding:8px 12px;gap:8px}main{padding:14px 12px 60px}.grid{grid-template-columns:1fr}nav{width:100%;display:flex;overflow-x:auto;white-space:nowrap;gap:4px;order:3}nav button{flex:0 0 auto}.who{margin-inline-start:auto}input,select,textarea{font-size:16px}}
+.card .store{font-size:1.1rem;font-weight:800;color:var(--pine);background:none;border:0;padding:0;text-align:start;cursor:pointer;text-decoration:none}.card .store:hover{text-decoration:underline}
+.pname{font-size:1.05rem}.unit{display:inline-block;align-self:flex-start;background:#f0f4f1;color:#2b4a3f;border-radius:8px;padding:3px 10px;font-size:.9rem;font-weight:600}
+.prices{display:flex;align-items:baseline;gap:10px}.prices .price{font-size:1.5rem}.prices .old{font-size:1.05rem;color:#b03a2e;text-decoration:line-through;text-decoration-thickness:2px;opacity:.85;margin:0}
+.saving{display:flex;gap:8px;align-items:center;background:#e6f4ea;color:#14663a;border-radius:10px;padding:6px 10px;font-size:.92rem}.saving b{background:#14663a;color:#fff;border-radius:99px;padding:1px 10px}
 .hero{background:linear-gradient(135deg,var(--pine),#2b6b52);color:#fff;border-radius:18px;padding:26px 22px;margin-bottom:18px}.hero h1{font-size:1.9rem}.hero p{color:#dcebe3;max-width:620px}
 .tabs{display:flex;gap:6px;margin:10px 0;flex-wrap:wrap}.tabs button{border:1px solid var(--line);background:#fff;padding:6px 14px;border-radius:99px;cursor:pointer}.tabs button.on{background:var(--pine);color:#fff;border-color:var(--pine)}
 .err{color:var(--red);font-size:.9rem;min-height:1.2em}.muted{color:var(--mut)}
@@ -212,13 +216,16 @@ async function softRefresh(){try{const q=new URLSearchParams({lat:loc.lat,lng:lo
 function cntHtml(d){const c=Number(d.committedQuantity||0),left=Math.max(0,d.moq-c);const days=Math.ceil((new Date(d.endsAt)-Date.now())/864e5);const end=days<=0?"ينتهي اليوم":days===1?"ينتهي بكرة":"ينتهي بعد "+days+" أيام";return `اتحجز <b>${c}</b> من <b>${d.moq}</b> · ${left?`فاضل <b>${left}</b> للتنفيذ`:"اكتمل الحد الأدنى ✓"} · ${end}`}
 function dealCard(d){
   const pct=Math.min(100,Math.round((d.committedQuantity||0)/(d.moq||1)*100));
+  const diff=Math.round((d.retailPrice-d.price)*100)/100;
   const save=d.retailPrice>d.price?Math.round((1-d.price/d.retailPrice)*100):0;
+  const dist=d.distanceKm!=null&&Number(d.distanceKm)>=0.2?" · "+Number(d.distanceKm).toFixed(1)+" كم":"";
   return `<article class="card">${d.imageUrl?`<img class="pic" loading="lazy" src="${esc(d.imageUrl)}" alt="">`:`<div class="emoji">${esc(d.emoji||"🛍️")}</div>`}
-  <b>${esc(d.name)}</b><span class="muted"><button class="link" data-seller="${esc(d.sellerUserId)}">${esc(d.sellerName||"")}</button>${d.sellerRating?` · <span class="stars">★</span> ${d.sellerRating} (${d.sellerReviewCount})`:""} · ${esc(d.unit)}</span>
-  <div class="price">${egp(d.price)}${d.retailPrice>d.price?`<span class="old">${egp(d.retailPrice)}</span>`:""}</div>
-  ${save?`<span class="pill good">وفّر ${save}%</span>`:""}
+  <button class="link store" data-seller="${esc(d.sellerUserId)}">🏪 ${esc(d.sellerName||"")}</button>${d.sellerRating?`<span class="muted"><span class="stars">★</span> ${d.sellerRating} (${d.sellerReviewCount})</span>`:""}
+  <b class="pname">${esc(d.name)}</b><span class="unit">${esc(d.unit)}</span>
+  <div class="prices"><span class="price">${egp(d.price)}</span>${d.retailPrice>d.price?`<span class="old" title="السعر العادي">${egp(d.retailPrice)}</span>`:""}</div>
+  ${save?`<div class="saving"><b>وفّرت ${save}%</b><span>${egp(diff)} لكل ${esc(String(d.unit).split(" ")[0])}</span></div>`:""}
   <div class="bar2"><i style="width:${pct}%"></i></div><small class="muted cnt">${cntHtml(d)}</small>
-  <small class="muted">متاح ${d.availableQuantity} · استلام: ${esc(d.pickupLabel||"")}${d.distanceKm!=null?" · "+Number(d.distanceKm).toFixed(1)+" كم":""}</small>
+  <small class="muted">متاح ${d.availableQuantity} · استلام: ${esc(d.pickupLabel||"")}${dist}</small>
   <div class="row"><button class="btn sp" data-join="${esc(d.id)}" ${d.availableQuantity<1?"disabled":""}>انضم للصفقة</button><button class="btn wa" data-share="${esc(d.id)}" title="مشاركة على واتساب">شارك</button></div></article>`;
 }
 function shareDeal(d){
