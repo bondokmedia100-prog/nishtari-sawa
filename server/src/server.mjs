@@ -594,8 +594,8 @@ function wheelPublic(c) {
 const SMS_AR = "٠١٢٣٤٥٦٧٨٩"
 function parseSmsAmount(text) {
   const t = String(text ?? "").replace(/[٠-٩]/g, (d) => String(SMS_AR.indexOf(d))).replace(/٫/g, ".").replace(/٬/g, ",")
-  if (!/(استلم|استقبل|received|وصلك|حول(ت)? لك|تحويل)/i.test(t)) return null
-  if (/(تم (خصم|سحب)|sent to|paid to|دفع(ت)? لـ)/i.test(t) && !/(استلم|received|وصلك)/i.test(t)) return null
+  if (!/(استلا?م|استقبل|استقبال|received|وصلك|حول(ت)? لك|تحويل)/i.test(t)) return null
+  if (/(تم (خصم|سحب)|sent to|paid to|دفع(ت)? لـ)/i.test(t) && !/(استلا?م|received|وصلك)/i.test(t)) return null
   const m = t.match(/([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\s*(?:جنيه|ج\.م|EGP|LE|L\.E)/i) || t.match(/(?:جنيه|EGP|LE)\s*([0-9]+(?:\.[0-9]{1,2})?)/i)
   if (!m) return null
   const v = Math.round(Number(m[1].replace(/,/g, "")) * 100)
