@@ -929,7 +929,7 @@ export class DealRepository {
        if (!order.payment_status || order.payment_status === "not_configured") {
          throw httpError(409, "payment_provider_not_connected")
        }
-       if (order.order_status !== "held" || order.payment_status !== "paid") throw httpError(409, "order_not_fulfillable")
+       if (order.order_status !== "held" || !["paid", "cod_confirmed"].includes(order.payment_status)) throw httpError(409, "order_not_fulfillable")
       const previousStatus = order.fulfillment_status
       if (ownerUserId) {
         if (Number(order.funded_qty) < Number(order.moq)) throw httpError(409, "deal_not_funded_yet")
@@ -961,6 +961,9 @@ export class DealRepository {
          RETURNING id, fulfillment_status, carrier_name, tracking_number, tracking_url, fulfillment_note, fulfillment_updated_at`,
         [membershipId, status, carrierName ?? null, trackingNumber ?? null, trackingUrl ?? null, note ?? null],
       )
+      if (order.payment_status === "cod_confirmed" && (status === "delivered" || status === "picked_up")) {
+        await client.query("UPDATE payments SET status = 'paid', updated_at = now() WHERE membership_id = $1", [membershipId])
+      }
       if (order.buyer_id && previousStatus !== status) {
         await enqueueWhatsAppEvent(client, "order.fulfillment_updated", order.buyer_id, {
           order: { id: membershipId, productName: order.name, fulfillmentStatus: status },
@@ -1002,6 +1005,33 @@ export class DealRepository {
         fulfillmentNote: updated[0].fulfillment_note,
         updatedAt: updated[0].fulfillment_updated_at,
       }
+    } catch (error) {
+      await client.query("ROLLBACK")
+      throw error
+    } finally {
+      client.release()
+    }
+  }
+
+  async acceptCodOrder(membershipId, feeMinor) {
+    const client = await this.pool.connect()
+    try {
+      await client.query("BEGIN")
+      const { rows } = await client.query(
+        `SELECT m.id, m.buyer_id, m.buyer_total_minor, m.delivery_fee_minor, p.name FROM deal_memberships m
+         JOIN payments pay ON pay.membership_id = m.id JOIN deals d ON d.id = m.deal_id JOIN products p ON p.id = d.product_id
+         WHERE m.id = $1 AND m.status = 'pending_payment' AND pay.status = 'cod_pending' FOR UPDATE OF m, pay`, [membershipId])
+      const o = rows[0]
+      if (!o) throw httpError(404, "cod_order_not_found")
+      const newFee = feeMinor == null ? Number(o.delivery_fee_minor) : Math.max(0, Math.floor(Number(feeMinor)))
+      if (!Number.isFinite(newFee) || newFee > 100000) throw httpError(400, "invalid_delivery_fee")
+      const total = Number(o.buyer_total_minor) - Number(o.delivery_fee_minor) + newFee
+      await client.query("UPDATE deal_memberships SET status = 'held', delivery_fee_minor = $2, buyer_total_minor = $3, reservation_expires_at = NULL WHERE id = $1", [membershipId, newFee, total])
+      await client.query("UPDATE payments SET status = 'cod_confirmed', amount_minor = $2, reviewed_at = now(), updated_at = now() WHERE membership_id = $1", [membershipId, total])
+      await enqueuePushNotification(client, o.buyer_id, "order.payment_approved", { title: "تم قبول طلبك", body: `${o.name}: تم تأكيد الطلب. الإجمالي ${(total / 100).toFixed(2)} ج.م تدفعه عند الاستلام.`, data: { orderId: membershipId } })
+      await notifyDealProgress(client, membershipId)
+      await client.query("COMMIT")
+      return { membershipId, status: "held", paymentStatus: "cod_confirmed", total: total / 100, deliveryFee: newFee / 100 }
     } catch (error) {
       await client.query("ROLLBACK")
       throw error
@@ -1571,7 +1601,7 @@ export class DealRepository {
     }
   }
 
-  async join({ dealId, buyerId, quantity, requestKey, paymentMethod, fulfillmentMethod, shippingAddress, couponCode = null, loyaltyPointsToUse = 0, appSettings = {} }) {
+  async join({ dealId, buyerId, quantity, requestKey, paymentMethod, fulfillmentMethod, shippingAddress, couponCode = null, loyaltyPointsToUse = 0, appSettings = {}, deliveryFeeMinor = 0, cod = null }) {
     if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 1_000_000) throw httpError(400, "invalid_quantity")
     if (!/^[A-Za-z0-9_-]{16,128}$/.test(requestKey ?? "")) throw httpError(400, "invalid_idempotency_key")
     if (!/^[a-z0-9_]{2,40}$/.test(String(paymentMethod ?? ''))) throw httpError(400, "invalid_payment_method")
@@ -1705,21 +1735,27 @@ export class DealRepository {
         }
       }
       if (couponDiscountMinor + loyaltyDiscountMinor + referralDiscountMinor >= subtotalMinor) throw httpError(400, "discount_exceeds_order_total")
-      const buyerTotalMinor = subtotalMinor - couponDiscountMinor - loyaltyDiscountMinor - referralDiscountMinor
+      const feeMinor = fulfillmentMethod === "merchant_shipping" ? Math.max(0, Math.floor(Number(deliveryFeeMinor) || 0)) : 0
+      const buyerTotalMinor = subtotalMinor - couponDiscountMinor - loyaltyDiscountMinor - referralDiscountMinor + feeMinor
+      if (paymentMethod === "cod") {
+        if (!cod?.enabled || fulfillmentMethod !== "merchant_shipping") throw httpError(400, "cod_not_available")
+        if (buyerTotalMinor > Number(cod.maxMinor)) throw httpError(400, "cod_amount_too_high")
+      }
       const { rows: membershipRows } = await client.query(
         `INSERT INTO deal_memberships (
            deal_id, buyer_id, quantity, unit_price_minor, buyer_total_minor, platform_subsidy_minor,
            coupon_discount_minor, loyalty_points_used, loyalty_discount_minor, status, request_key,
            request_fingerprint, reservation_expires_at, fulfillment_method, shipping_address,
-           referral_discount_minor, referral_partner_id
+           referral_discount_minor, referral_partner_id, delivery_fee_minor
          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending_payment', $10, $11,
-                   now() + make_interval(mins => $12), $13, $14, $15, $16)
+                   now() + make_interval(mins => $12), $13, $14, $15, $16, $17)
          RETURNING id, status, reservation_expires_at`,
         [dealId, buyerId, quantity, sellerPriceMinor, buyerTotalMinor, subsidyPerUnit * quantity,
           couponDiscountMinor, loyaltyPointsToUse, loyaltyDiscountMinor, requestKey, fingerprint,
           this.reservationTtlMinutes, fulfillmentMethod, fulfillmentMethod === "merchant_shipping" ? shippingAddress.trim() : null,
-          referralDiscountMinor, referralPartnerId],
+          referralDiscountMinor, referralPartnerId, feeMinor],
       )
+      if (paymentMethod === "cod") await client.query("UPDATE deal_memberships SET reservation_expires_at = now() + interval '3 days' WHERE id = $1", [membershipRows[0].id])
       const membership = membershipRows[0]
       if (coupon && couponDiscountMinor > 0) {
         await client.query(
@@ -1736,11 +1772,11 @@ export class DealRepository {
       }
       await client.query(
         `INSERT INTO payments (membership_id, amount_minor, currency, status, payment_method)
-         VALUES ($1, $2, 'EGP', 'awaiting_transfer', $3)`,
+         VALUES ($1, $2, 'EGP', CASE WHEN $3 = 'cod' THEN 'cod_pending' ELSE 'awaiting_transfer' END, $3)`,
         [membership.id, buyerTotalMinor, paymentMethod],
       )
       await client.query("COMMIT")
-      return { membershipId: membership.id, status: membership.status, paymentStatus: "awaiting_transfer", amountMinor: buyerTotalMinor, reservationExpiresAt: membership.reservation_expires_at, message: "awaiting_transfer" }
+      return { membershipId: membership.id, status: membership.status, paymentStatus: paymentMethod === "cod" ? "cod_pending" : "awaiting_transfer", amountMinor: buyerTotalMinor, reservationExpiresAt: membership.reservation_expires_at, message: "awaiting_transfer" }
     } catch (error) {
       await client.query("ROLLBACK")
       if (error.code === "23505") throw httpError(409, "already_joined")

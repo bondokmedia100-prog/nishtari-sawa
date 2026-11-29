@@ -53,7 +53,8 @@ const SITE_DEFAULTS = {
   joinTerms: "عند الانضمام تحجز الكمية اللي اخترتها بالسعر المعروض. التحويل لازم يتم بنفس المبلغ بالظبط ويتم رفع صورة الإيصال خلال مدة الحجز. الصفقة بتتنفذ لما الكمية المطلوبة تكتمل. الاستلام بيكون من نقطة التسليم المكتوبة أو بالتوصيل لو متاح، وهتحتاج كود الاستلام اللي بيظهر في طلباتي.",
   cancellationPolicy: "تقدر تلغي طلبك قبل الدفع. لو الصفقة ماكتملتش في مدتها فلوسك بترجع لك. بعد الدفع والاكتمال مش بنستقبل إلغاء إلا بالتواصل مع الدعم.",
   pickupMethods: [{ id: "self_pickup", label: "استلام من نقطة التسليم", details: "", enabled: true }],
-  delivery: { enabled: true, note: "" },
+  delivery: { enabled: true, note: "", feeEgp: 0 },
+  cod: { enabled: false, maxEgp: 1500, note: "ادفع للمندوب عند الاستلام. الطلب بيتأكد بمكالمة، وعدم الاستلام بدون سبب ممكن يوقف الدفع عند الاستلام لحسابك." },
   paymentMethods: [
     { id: "vodafone_cash", label: "فودافون كاش", number: "", note: "", enabled: true },
     { id: "instapay", label: "إنستا باي", number: "", note: "", enabled: true },
@@ -74,7 +75,8 @@ function cleanSiteOptions(b = {}) {
     if (!Array.isArray(b.pickupMethods) || b.pickupMethods.length > 12) throw Object.assign(new Error("invalid_pickup_methods"), { statusCode: 400 })
     out.pickupMethods = b.pickupMethods.map((m, i) => ({ id: /^[a-z0-9_]{2,40}$/.test(m?.id ?? "") ? m.id : `pickup_${i + 1}`, label: txt(m?.label, 80), details: txt(m?.details, 400), enabled: m?.enabled !== false })).filter((m) => m.label)
   }
-  if ("delivery" in b) out.delivery = { enabled: b.delivery?.enabled !== false, note: txt(b.delivery?.note, 400) }
+  if ("delivery" in b) out.delivery = { enabled: b.delivery?.enabled !== false, note: txt(b.delivery?.note, 400), feeEgp: Math.max(0, Math.min(1000, Number(b.delivery?.feeEgp) || 0)) }
+  if ("cod" in b) out.cod = { enabled: b.cod?.enabled === true, maxEgp: Math.max(50, Math.min(50000, Number(b.cod?.maxEgp) || 1500)), note: txt(b.cod?.note, 400) }
   if ("paymentMethods" in b) {
     if (!Array.isArray(b.paymentMethods) || b.paymentMethods.length > 12) throw Object.assign(new Error("invalid_payment_methods"), { statusCode: 400 })
     const seen = new Set()
@@ -174,7 +176,7 @@ app.get("/api/v1/config", async (_request, reply) => {
     programProfile: await repository.programProfile(),
     extra: await (async () => { const e = await repository.programExtra(); return { supportPhone: e.supportPhone, supportHours: e.supportHours, referralDiscountPercent: e.referralDiscountPercent } })(),
     verification: { required: waConfigured() },
-    site: await (async () => { const o = await siteOptions(); return { joinTerms: o.joinTerms, cancellationPolicy: o.cancellationPolicy, pickupMethods: o.pickupMethods.filter((m) => m.enabled), delivery: o.delivery } })(),
+    site: await (async () => { const o = await siteOptions(); return { joinTerms: o.joinTerms, cancellationPolicy: o.cancellationPolicy, pickupMethods: o.pickupMethods.filter((m) => m.enabled), delivery: o.delivery, cod: o.cod } })(),
     payment: await (async () => { const methods = await manualPaymentMethodsNow(); return { configured: methods.length > 0, methods } })(),
   })
 })
@@ -1309,6 +1311,7 @@ app.patch("/api/v1/admin/orders/:membershipId", async (request, reply) => {
   await requireAuthenticated(request, "admin")
   if (!isUuid(request.params.membershipId)) return reply.code(400).send({ error: "invalid_order_id" })
   if (request.body?.action === "cancel") return reply.send(await repository.cancelAdminOrder(request.params.membershipId))
+  if (request.body?.action === "cod_accept") return reply.send(await repository.acceptCodOrder(request.params.membershipId, request.body.deliveryFeeEgp == null ? null : Math.round(Number(request.body.deliveryFeeEgp) * 100)))
   if (request.body?.action !== "fulfillment") return reply.code(400).send({ error: "invalid_admin_order_action" })
   return reply.send(await repository.setFulfillment({
     membershipId: request.params.membershipId,
@@ -1339,7 +1342,11 @@ app.post("/api/v1/deals/:dealId/memberships", async (request, reply) => {
   const body = request.body ?? {}
   {
     const so = await siteOptions()
-    if (!so.paymentMethods.some((m) => m.enabled && m.id === body.paymentMethod)) return reply.code(400).send({ error: "payment_method_disabled" })
+    if (body.paymentMethod === "cod") {
+      if (!so.cod.enabled || body.fulfillmentMethod !== "merchant_shipping" || !so.delivery.enabled) return reply.code(400).send({ error: "cod_not_available" })
+      const u = (await pool.query("SELECT phone, phone_verified_at FROM users WHERE id = $1", [identity.sub])).rows[0]
+      if (!u?.phone || (waConfigured() && !u.phone_verified_at)) return reply.code(400).send({ error: "phone_not_verified" })
+    } else if (!so.paymentMethods.some((m) => m.enabled && m.id === body.paymentMethod)) return reply.code(400).send({ error: "payment_method_disabled" })
     if ((body.fulfillmentMethod ?? "self_pickup") === "merchant_shipping" && !so.delivery.enabled) return reply.code(400).send({ error: "delivery_disabled" })
     if ((body.fulfillmentMethod ?? "self_pickup") === "self_pickup" && !so.pickupMethods.some((m) => m.enabled)) return reply.code(400).send({ error: "pickup_disabled" })
   }
@@ -1354,6 +1361,8 @@ app.post("/api/v1/deals/:dealId/memberships", async (request, reply) => {
     couponCode: body.couponCode ?? null,
     loyaltyPointsToUse: Number(body.loyaltyPointsToUse ?? 0),
     appSettings: await repository.appSettings(),
+    deliveryFeeMinor: Math.round(Number((await siteOptions()).delivery.feeEgp || 0) * 100),
+    cod: await (async () => { const o = await siteOptions(); return { enabled: o.cod.enabled, maxMinor: Math.round(o.cod.maxEgp * 100) } })(),
   })
   return reply.code(201).send(result)
 })
