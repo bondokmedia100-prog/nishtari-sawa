@@ -218,6 +218,7 @@ async function rDeals(){
   const sec=await api("/api/v1/deals/sections?"+q).catch(()=>({}));
   const secHtml=[["bestSelling","🏆 الأكثر مبيعًا","طلب مدفوع"],["mostRequested","🔥 الأكثر طلبًا","قطعة مطلوبة"],["mostChosen","⭐ الأكثر اختيارًا","مشتري"]].map(([k,t,u])=>{const items=(sec[k]||[]).map(x=>({d:deals.find(d=>d.id===x.id),c:x.count})).filter(x=>x.d);return items.length?`<h2 class="sect">${t}</h2><div class="hs">${items.map(x=>`<div class="hsc">${dealCard(x.d)}<small class="muted">${x.c} ${u}</small></div>`).join("")}</div>`:""}).join("");
   const wh=await api("/api/v1/wheel").catch(()=>({enabled:false}));
+  const fl=(await api("/api/v1/flash").catch(()=>({offers:[]}))).offers;
   const sl=(await api("/api/v1/deals/slots").catch(()=>({slots:[]}))).slots;
   const slHtml=sl.map(x=>{const ds=x.dealIds.map(id=>deals.find(d=>d.id===id)).filter(Boolean);return ds.length?`<h2 class="sect">⏰ ${esc(x.title)} <small class="muted">${esc(x.from)} - ${esc(x.to)}</small></h2><div class="hs">${ds.map(d=>`<div class="hsc">${dealCard(d)}</div>`).join("")}</div>`:""}).join("");
   const cs=["all",...new Set(deals.map(d=>d.category))];
@@ -228,10 +229,13 @@ async function rDeals(){
   <div class="row"><h1>الصفقات القريبة</h1><span class="sp"></span><span class="muted">${esc(loc.label)}</span><button class="btn alt sm" id="gl">استخدم موقعي</button><button class="btn alt sm" id="vm">${dealsMode==="map"?"عرض القائمة":"عرض الخريطة"}</button></div>
   <div class="tabs">${cs.map(c=>`<button data-c="${esc(c)}" class="${catFilter===c?"on":""}">${esc(cname(c))}</button>`).join("")}</div>
   ${dealsMode==="map"?'<div id="map"></div>':""}
+  ${fl.map(o=>`<div class="panel row" style="background:linear-gradient(135deg,#ffe8cc,#ffd0d0)"><b style="font-size:17px">⚡ ${esc(o.title)}</b><span>خصم ${o.percent}%${o.maxDiscountEgp?` (حتى ${o.maxDiscountEgp} جنيه)`:""}</span><span class="sp"></span><span>الكود: <b dir="ltr">${esc(o.code)}</b></span><button class="btn sm" data-fc="${esc(o.code)}">نسخ</button><span class="muted fcd" data-e="${esc(o.endsAt)}"></span></div>`).join("")}
   ${wh.enabled?`<div class="panel row" style="background:linear-gradient(135deg,#fff3d6,#ffe0e0)"><b style="font-size:17px">🎡 ${esc(wh.title)}</b><span class="muted">لفّ العجلة واكسب كود خصم</span><span class="sp"></span><button class="btn" id="whb">لف العجلة</button></div>`:""}
   ${catFilter==="all"?slHtml+secHtml:""}
   <div class="grid">${shown.map(dealCard).join("")||'<div class="panel muted">لا توجد صفقات في هذا النطاق حاليًا.</div>'}</div>`;
   $("#h1")?.addEventListener("click",()=>authModal("register"));
+  document.querySelectorAll("[data-fc]").forEach(b=>b.onclick=()=>{navigator.clipboard?.writeText(b.dataset.fc);toast("تم نسخ الكود")});
+  const tick=()=>document.querySelectorAll(".fcd").forEach(e=>{const s=Math.max(0,Math.floor((new Date(e.dataset.e)-Date.now())/1000));e.textContent=`ينتهي خلال ${Math.floor(s/3600)}:${String(Math.floor(s%3600/60)).padStart(2,"0")}:${String(s%60).padStart(2,"0")}`});tick();clearInterval(window.fct);window.fct=setInterval(tick,1000);
   $("#whb")?.addEventListener("click",()=>wheelModal(wh));
   $("#vm").onclick=()=>{dealsMode=dealsMode==="map"?"list":"map";render()};
   $("#gl").onclick=()=>{if(!navigator.geolocation)return toast("المتصفح لا يدعم تحديد الموقع");navigator.geolocation.getCurrentPosition(p=>{loc={lat:p.coords.latitude,lng:p.coords.longitude,label:"موقعك الحالي"};render()},()=>toast("لم نستطع تحديد موقعك"))};
@@ -493,6 +497,7 @@ async function rASettings(){
   <div style="margin-top:8px"><button class="btn">حفظ</button> <span class="muted">لو الرقم فاضي بيستخدم رقم التحويل الأساسي.</span></div></form></div>
   <div class="panel" id="slp"></div>
   <div class="panel" id="whp"></div>
+  <div class="panel" id="flp"></div>
   <div class="panel" id="smp"></div>
   <div class="panel" id="seedp"></div>
   <div class="panel"><h2 style="margin-top:0">مفاتيح التشغيل</h2>${list.filter(s=>SKEY[s.setting_key]).map(s=>`<label style="color:var(--ink)"><input type="checkbox" data-k="${esc(s.setting_key)}" ${s.enabled?"checked":""} style="width:auto"> ${esc(SKEY[s.setting_key])}</label>`).join("")}</div>`;
@@ -510,6 +515,11 @@ async function rASettings(){
     const f=$("#smf");f.en.checked=c.enabled;f.sf.value=c.senderFilter;f.wm.value=c.windowMinutes;
     const save=rot=>wrap(async()=>{await api("/api/v1/admin/sms",{method:"PATCH",body:{enabled:f.en.checked,senderFilter:f.sf.value,windowMinutes:Number(f.wm.value),rotateSecret:rot}});toast("تم الحفظ");render()});
     f.onsubmit=e=>{e.preventDefault();save(false)()};$("#rot").onclick=save(true)});
+  api("/api/v1/admin/flash").then(({offers})=>{const box=$("#flp");if(!box)return;const now=Date.now();
+    box.innerHTML=`<h2 style="margin-top:0">⚡ عروض فلاش (خصم لوقت محدد)</h2><form id="flf" class="row" style="gap:6px;flex-wrap:wrap"><input name="t" placeholder="عنوان العرض" required maxlength="60"><input name="p" type="number" min="1" max="90" placeholder="خصم %" style="width:90px" required><input name="m" type="number" min="1" placeholder="أقصى خصم جنيه" style="width:120px" required><input name="d" type="number" min="5" placeholder="المدة بالدقائق" style="width:120px" required><input name="u" type="number" min="1" placeholder="عدد الاستخدامات (اختياري)" style="width:160px"><label class="muted">يبدأ (اختياري)</label><input name="s" type="datetime-local"><button class="btn">إطلاق العرض</button></form><p class="muted">يظهر للزوار بعداد تنازلي، والسيرفر هو اللي يطبق الخصم بالكود. الخصم تتحمله المنصة. لازم مفتاح الكوبونات يكون شغال.</p>
+    ${offers.length?`<table><tr><th>العرض</th><th>الكود</th><th>الخصم</th><th>الفترة</th><th>الاستخدام</th><th></th></tr>${offers.map(o=>`<tr><td>${esc(o.title)}</td><td dir="ltr">${esc(o.code)}</td><td>${o.value/100}%</td><td>${new Date(o.starts_at).toLocaleString("ar-EG")} - ${new Date(o.ends_at).toLocaleString("ar-EG")}</td><td>${o.used}${o.usage_limit?"/"+o.usage_limit:""}</td><td><button class="btn alt sm" data-fo="${o.id}" data-on="${o.enabled?0:1}">${o.enabled?"إيقاف":"تشغيل"}</button></td></tr>`).join("")}</table>`:""}`;
+    const f=$("#flf");f.onsubmit=wrap(async e=>{e.preventDefault();await api("/api/v1/admin/flash",{method:"POST",body:{title:f.t.value,percent:Number(f.p.value),maxDiscountEgp:Number(f.m.value),durationMinutes:Number(f.d.value),usageLimit:f.u.value||null,startsAt:f.s.value?new Date(f.s.value).toISOString():null}});toast("تم إطلاق العرض");render()});
+    box.querySelectorAll("[data-fo]").forEach(b=>b.onclick=wrap(async()=>{await api("/api/v1/admin/flash/"+b.dataset.fo,{method:"PATCH",body:{enabled:b.dataset.on==="1"}});render()}))});
   api("/api/v1/admin/wheel").then(({config:c,stats:st,recent})=>{const box=$("#whp");if(!box)return;
     box.innerHTML=`<h2 style="margin-top:0">🎡 عجلة الحظ</h2><form id="whf2"><label class="row" style="gap:8px"><input type="checkbox" name="en" style="width:auto"> مفعّلة للزوار</label><label>العنوان</label><input name="t" maxlength="40"><label>الجوائز (سطر لكل جائزة: الاسم | نسبة الخصم % (0 = لا شيء) | الوزن/الاحتمال)</label><textarea name="pz" rows="5"></textarea><div class="row"><label>أقصى خصم (جنيه)</label><input name="mx" type="number" min="1" style="width:90px"><label>صلاحية الكود (ساعات)</label><input name="vh" type="number" min="1" style="width:90px"></div><div style="margin-top:8px"><button class="btn">حفظ</button> <span class="muted">${st.spins} لفة، ${st.wins} فوز. الخصم تتحمله المنصة، والكود يُستخدم مرة واحدة. لازم مفتاح الكوبونات يكون شغال.</span></div></form>${recent.length?`<table style="margin-top:8px"><tr><th>الجائزة</th><th>الكود</th><th>المستخدم</th></tr>${recent.map(r=>`<tr><td>${esc(r.prize_label)}</td><td dir="ltr">${esc(r.coupon_code||"-")}</td><td>${esc(r.who)}</td></tr>`).join("")}</table>`:""}`;
     const f=$("#whf2");f.en.checked=c.enabled;f.t.value=c.title;f.pz.value=c.prizes.map(p=>`${p.label} | ${p.percent} | ${p.weight}`).join("\n");f.mx.value=c.maxDiscountEgp;f.vh.value=c.validityHours;

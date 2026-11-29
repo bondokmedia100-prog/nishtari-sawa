@@ -679,6 +679,51 @@ app.patch("/api/v1/admin/sms", async (request, reply) => {
   return reply.send({ ok: true })
 })
 
+app.get("/api/v1/flash", async (request, reply) => {
+  const { rows } = await pool.query(
+    `SELECT f.id, f.title, c.code, c.value, c.max_discount_minor, c.ends_at, c.usage_limit,
+            (SELECT count(*)::int FROM coupon_redemptions r WHERE r.coupon_id = c.id) AS used
+     FROM flash_offers f JOIN coupons c ON c.id = f.coupon_id
+     WHERE f.enabled AND c.enabled AND c.starts_at <= now() AND c.ends_at > now()
+     ORDER BY c.ends_at ASC LIMIT 3`)
+  return reply.send({ offers: rows.filter((r) => r.usage_limit === null || r.used < r.usage_limit).map((r) => ({ id: r.id, title: r.title, code: r.code, percent: r.value / 100, maxDiscountEgp: r.max_discount_minor ? Number(r.max_discount_minor) / 100 : null, endsAt: r.ends_at })) })
+})
+app.get("/api/v1/admin/flash", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  const { rows } = await pool.query(
+    `SELECT f.id, f.title, f.enabled, c.code, c.value, c.max_discount_minor, c.usage_limit, c.starts_at, c.ends_at,
+            (SELECT count(*)::int FROM coupon_redemptions r WHERE r.coupon_id = c.id) AS used
+     FROM flash_offers f JOIN coupons c ON c.id = f.coupon_id ORDER BY c.starts_at DESC LIMIT 30`)
+  return reply.send({ offers: rows })
+})
+app.post("/api/v1/admin/flash", async (request, reply) => {
+  const identity = await requireAuthenticated(request, "admin")
+  const b = request.body ?? {}
+  const title = String(b.title ?? "").trim().slice(0, 60)
+  const percent = Math.floor(Number(b.percent))
+  const maxEgp = Math.floor(Number(b.maxDiscountEgp))
+  const minutes = Math.floor(Number(b.durationMinutes))
+  const startsAt = b.startsAt ? new Date(b.startsAt) : new Date()
+  const limit = b.usageLimit == null || b.usageLimit === "" ? null : Math.floor(Number(b.usageLimit))
+  if (!title || !(percent >= 1 && percent <= 90) || !(maxEgp >= 1 && maxEgp <= 1000) || !(minutes >= 5 && minutes <= 10080) || Number.isNaN(startsAt.getTime()) || (limit !== null && !(limit >= 1))) return reply.code(400).send({ error: "invalid_flash_offer" })
+  const code = "FLASH-" + randomBytes(4).toString("hex").toUpperCase()
+  const ends = new Date(startsAt.getTime() + minutes * 60_000)
+  const client = await pool.connect()
+  try {
+    await client.query("BEGIN")
+    const c = await client.query("INSERT INTO coupons (code, discount_type, value, max_discount_minor, usage_limit, per_user_limit, starts_at, ends_at, created_by) VALUES ($1,'percent',$2,$3,$4,1,$5,$6,$7) RETURNING id", [code, percent * 100, maxEgp * 100, limit, startsAt, ends, identity.sub])
+    await client.query("INSERT INTO flash_offers (title, coupon_id) VALUES ($1,$2)", [title, c.rows[0].id])
+    await client.query("COMMIT")
+  } catch (e) { await client.query("ROLLBACK"); throw e } finally { client.release() }
+  return reply.send({ ok: true, code })
+})
+app.patch("/api/v1/admin/flash/:id", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  if (!isUuid(request.params.id)) return reply.code(400).send({ error: "invalid_id" })
+  await pool.query("UPDATE flash_offers SET enabled = $2 WHERE id = $1", [request.params.id, request.body?.enabled === true])
+  return reply.send({ ok: true })
+})
+
 app.get("/api/v1/wheel", async (request, reply) => reply.send(wheelPublic(await wheelConfig())))
 app.post("/api/v1/wheel/spin", async (request, reply) => {
   const cfgW = await wheelConfig()
