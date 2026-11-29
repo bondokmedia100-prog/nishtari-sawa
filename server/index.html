@@ -107,7 +107,7 @@ function role(){return me?.role}
 function navItems(){
   const n=[["deals","الصفقات"]];
   if(role()==="buyer")n.push(["orders","طلباتي"],["invite","ادعُ صديقًا"],["support","الدعم"]);
-  if(role()==="supplier")n.push(["sdeals","منتجاتي"],["sorders","طلبات المشترين"]);
+  if(role()==="supplier")n.push(["shome","الرئيسية"],["sdeals","منتجاتي"],["sorders","طلبات المشترين"]);
   if(role()==="admin")n.push(["adash","لوحة الإدارة"],["apay","مراجعة التحويلات"],["adeals","مراجعة العروض"],["aorders","كل الطلبات"],["arefunds","الاسترداد"],["awa","رسائل واتساب"],["asettings","الإعدادات"]);
   return n;
 }
@@ -173,7 +173,7 @@ async function boot(){
   chrome();render();
 }
 function wrap(fn){return async(...a)=>{try{await fn(...a)}catch(e){toast(errText(e))}}}
-function render(){const m={arefunds:rARefunds,awa:rAWa,invite:rInvite,deals:rDeals,orders:rOrders,support:rSupport,sdeals:rSDeals,sorders:rSOrders,adash:rADash,apay:rAPay,adeals:rADeals,aorders:rAOrders,asettings:rASettings,store:rStore}[view]||rDeals;$("#app").innerHTML='<p class="muted">جارٍ التحميل...</p>';m().catch(e=>{$("#app").innerHTML=`<div class="panel err">${esc(errText(e))}</div>`})}
+function render(){const m={arefunds:rARefunds,awa:rAWa,invite:rInvite,deals:rDeals,orders:rOrders,support:rSupport,sdeals:rSDeals,shome:rSHome,sorders:rSOrders,adash:rADash,apay:rAPay,adeals:rADeals,aorders:rAOrders,asettings:rASettings,store:rStore}[view]||rDeals;$("#app").innerHTML='<p class="muted">جارٍ التحميل...</p>';m().catch(e=>{$("#app").innerHTML=`<div class="panel err">${esc(errText(e))}</div>`})}
 /* ---------- auth ---------- */
 function authModal(mode){
   const reg=mode==="register";
@@ -195,7 +195,7 @@ function authModal(mode){
       let body={email:f.email,password:f.password};let path="/api/v1/auth/login";
       if(reg){path="/api/v1/auth/register";body={...f,phone:f.phone,referralCode:f.referralCode||undefined,latitude:loc.lat,longitude:loc.lng};if(f.role!=="supplier"){delete body.businessName;delete body.businessAddress;delete body.businessPhone}}
       const r=await api(path,{method:"POST",body});token=r.accessToken;localStorage.setItem("ns_token",token);me=r.user;await loadRef();localStorage.removeItem("ns_ref");closeModal();if(reg&&r.verification?.required)setTimeout(()=>otpModal(r.verification.sent),50);
-      view=me.role==="admin"?"adash":me.role==="supplier"?"sdeals":"deals";chrome();render();toast("أهلًا "+me.name);
+      view=me.role==="admin"?"adash":me.role==="supplier"?"shome":"deals";chrome();render();toast("أهلًا "+me.name);
     }catch(er){$("#aerr").textContent=errText(er)}};
 }
 /* ---------- deals ---------- */
@@ -366,6 +366,19 @@ async function rSupport(){
 }
 /* ---------- seller ---------- */
 const RS={pending:["بانتظار موافقة الإدارة","warn"],approved:["منشور","good"],rejected:["موقوف / مرفوض","bad"]};
+async function rSHome(){
+  const [{deals},{orders}]=await Promise.all([api("/api/v1/seller/deals"),api("/api/v1/seller/orders")]);
+  const act=deals.filter(d=>d.reviewStatus==="approved"||d.status==="active").length,pend=deals.filter(d=>d.reviewStatus==="pending").length;
+  const todo=orders.filter(o=>!["picked_up","delivered"].includes(o.fulfillmentStatus));const done=orders.filter(o=>["picked_up","delivered"].includes(o.fulfillmentStatus));
+  const sum=l=>l.reduce((a,o)=>a+Number(o.total||0),0);
+  $("#app").innerHTML=`<h1>أهلًا ${esc(me.name)}</h1><div class="stats"><div class="stat"><b>${todo.length}</b>طلبات محتاجة تجهيز أو تسليم</div><div class="stat"><b>${done.length}</b>طلبات اتسلمت</div><div class="stat"><b>${egp(sum(done))}</b>مبيعات مكتملة</div><div class="stat"><b>${act}</b>عروض شغالة</div><div class="stat"><b>${pend}</b>عروض بانتظار المراجعة</div></div>
+  <div class="row" style="margin:10px 0"><button class="btn" id="hn">إضافة منتج جديد</button><button class="btn alt" id="ho">كل الطلبات</button></div>
+  <h2>محتاج منك دلوقتي</h2>${todo.map(o=>`<div class="panel"><div class="row"><b>${esc(o.emoji)} ${esc(o.name)} × ${o.quantity}</b><span class="sp"></span><span class="pill">${esc(FUL[o.fulfillmentStatus]||o.fulfillmentStatus)}</span></div><div class="muted">${esc(o.buyerName||"")} · ${egp(o.total)}</div>${nextStep(o)?`<div class="row" style="margin-top:8px"><button class="btn sm" data-go="${esc(o.membershipId)}" data-s="${nextStep(o)}">${esc(STEPTXT[nextStep(o)])}</button></div>`:""}</div>`).join("")||'<div class="panel muted">مفيش حاجة مستنياك. كل الطلبات متابَعة.</div>'}
+  <p class="muted">عند تسليم الطلب اطلب من المشتري كود الاستلام واكتبه في الخطوة الأخيرة.</p>`;
+  $("#hn").onclick=()=>{view="sdeals";render();setTimeout(()=>dealForm(),50)};$("#ho").onclick=()=>{view="sorders";render()};
+  document.querySelectorAll("[data-go]").forEach(b=>b.onclick=wrap(async()=>{const s=b.dataset.s;let body={status:s};if(s==="picked_up"||s==="delivered"){const c=await codeAsk();if(!c)return;body.pickupCode=c}if(s==="shipped"||s==="in_transit"){const t=prompt("رقم التتبع (اختياري)");if(t)body.trackingNumber=t}await api(`/api/v1/seller/orders/${b.dataset.go}/fulfillment`,{method:"PATCH",body});toast("تم تحديث الطلب");render()}));
+}
+function codeAsk(){return new Promise(res=>{modal(`<h2 style="margin-top:0">كود الاستلام</h2><p class="muted">اطلب الكود من المشتري واكتبه هنا.</p><input id="pcI" inputmode="numeric" autocomplete="off" style="font-size:28px;text-align:center;letter-spacing:6px" dir="ltr"><div class="row" style="margin-top:10px"><button class="btn" id="pcO">تأكيد</button><button class="btn alt" id="pcC">إلغاء</button></div>`);$("#pcI").focus();$("#pcO").onclick=()=>{const v=$("#pcI").value.trim();closeModal();res(v||null)};$("#pcC").onclick=()=>{closeModal();res(null)}})}
 async function rSDeals(){
   const {deals}=await api("/api/v1/seller/deals");
   $("#app").innerHTML=`<div class="row"><h1>منتجاتي</h1><span class="sp"></span><button class="btn" id="nd">إضافة منتج</button></div><p class="sub">كل عرض جديد يراجعه الأدمن قبل ظهوره للمشترين.</p>${deals.map(d=>`<div class="panel"><div class="row"><b>${esc(d.emoji)} ${esc(d.name)}</b><span class="pill ${RS[d.reviewStatus][1]}">${RS[d.reviewStatus][0]}</span><span class="sp"></span><span class="price">${egp(d.price)}</span></div><div class="muted">الحد الأدنى ${d.moq} · محجوز ${d.committedQuantity} · المخزون ${d.stockQuantity} · الاستلام: ${esc(d.location||"")}</div><div class="row" style="margin-top:8px"><button class="btn alt sm" data-st="${esc(d.id)}" data-v="${d.stockQuantity}">تعديل المخزون</button></div></div>`).join("")||'<div class="panel muted">لم تضف منتجات بعد.</div>'}`;
@@ -394,7 +407,7 @@ function nextStep(o){const ch=o.fulfillmentMethod==="merchant_shipping"?["prepar
 async function rSOrders(){
   const {orders}=await api("/api/v1/seller/orders");
   $("#app").innerHTML=`<h1>طلبات المشترين</h1><p class="sub">تظهر هنا الطلبات التي تم تأكيد دفعها فقط.</p>${orders.map(o=>`<div class="panel"><div class="row"><b>${esc(o.emoji)} ${esc(o.name)} × ${o.quantity}</b><span class="sp"></span><span class="pill">${esc(FUL[o.fulfillmentStatus]||o.fulfillmentStatus)}</span></div><div class="muted">${esc(o.buyerName||"")} · ${egp(o.total)} · ${o.fulfillmentMethod==="self_pickup"?"استلام: "+esc(o.pickupLabel||""):"شحن إلى: "+esc(o.shippingAddress||"")}</div>${nextStep(o)?`<div class="row" style="margin-top:8px"><button class="btn sm" data-go="${esc(o.membershipId)}" data-s="${nextStep(o)}">${esc(STEPTXT[nextStep(o)])}</button></div>`:""}</div>`).join("")||'<div class="panel muted">لا توجد طلبات مؤكدة بعد.</div>'}`;
-  document.querySelectorAll("[data-go]").forEach(b=>b.onclick=wrap(async()=>{const s=b.dataset.s;let body={status:s};if(s==="picked_up"||s==="delivered"){const c=prompt("اكتب كود الاستلام من المشتري");if(!c)return;body.pickupCode=c.trim()}if(s==="shipped"||s==="in_transit"){const t=prompt("رقم التتبع (اختياري)");if(t)body.trackingNumber=t}await api(`/api/v1/seller/orders/${b.dataset.go}/fulfillment`,{method:"PATCH",body});toast("تم التحديث");render()}));
+  document.querySelectorAll("[data-go]").forEach(b=>b.onclick=wrap(async()=>{const s=b.dataset.s;let body={status:s};if(s==="picked_up"||s==="delivered"){const c=await codeAsk();if(!c)return;body.pickupCode=c}if(s==="shipped"||s==="in_transit"){const t=prompt("رقم التتبع (اختياري)");if(t)body.trackingNumber=t}await api(`/api/v1/seller/orders/${b.dataset.go}/fulfillment`,{method:"PATCH",body});toast("تم التحديث");render()}));
 }
 /* ---------- admin ---------- */
 async function rADash(){
