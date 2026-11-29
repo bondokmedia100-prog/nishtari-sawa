@@ -255,14 +255,14 @@ async function joinModal(d){
   <label>طريقة الاستلام</label><select name="f">${d.acceptsPickup?`<option value="self_pickup">استلام من ${esc(d.pickupLabel||"النقطة")}</option>`:""}${d.acceptsShipping?'<option value="merchant_shipping">شحن من التاجر</option>':""}</select>
   <div id="addr" style="display:none"><label>عنوان الشحن</label><input name="a"></div>
   <label>طريقة التحويل</label><select name="p"><option value="vodafone_cash">فودافون كاش</option><option value="instapay">إنستا باي</option></select>
-  <p class="muted">حوّل المبلغ على الرقم <b dir="ltr">${esc(num)}</b> بعد تأكيد الطلب، ثم ارفع صورة الإيصال من صفحة "طلباتي".</p>
+  <p class="muted">حوّل المبلغ على الرقم <b dir="ltr">${esc(num)}</b> بعد تأكيد الطلب. هتلاقي بعدها مكان رفع صورة الإيصال مباشرة.</p>
   <label>كوبون (اختياري)</label><input name="c">${pts>0?`<label>استخدم نقاطك (رصيدك ${pts} نقطة = ${egp(pts/per)})</label><input name="lp" type="number" min="0" max="${pts}" value="0">`:""}
   <div class="err" id="je"></div><div class="row"><button class="btn">تأكيد الانضمام</button><button type="button" class="btn alt" onclick="closeModal()">إلغاء</button></div></form>`);
   const f=$("#jf");f.f.onchange=()=>$("#addr").style.display=f.f.value==="merchant_shipping"?"block":"none";f.f.onchange();
   f.onsubmit=async e=>{e.preventDefault();try{
     const key=Date.now().toString(36)+Math.random().toString(36).slice(2,18).padEnd(16,"x");
-    await api(`/api/v1/deals/${d.id}/memberships`,{method:"POST",headers:{"Idempotency-Key":key},body:{quantity:Number(f.q.value),paymentMethod:f.p.value,fulfillmentMethod:f.f.value,shippingAddress:f.a.value||undefined,couponCode:f.c.value||null,loyaltyPointsToUse:f.lp?Number(f.lp.value)||0:0}});
-    closeModal();toast("تم حجز مكانك. حوّل المبلغ وارفع الإيصال من طلباتي");go("orders")}catch(er){$("#je").textContent=errText(er)}};
+    const jr=await api(`/api/v1/deals/${d.id}/memberships`,{method:"POST",headers:{"Idempotency-Key":key},body:{quantity:Number(f.q.value),paymentMethod:f.p.value,fulfillmentMethod:f.f.value,shippingAddress:f.a.value||undefined,couponCode:f.c.value||null,loyaltyPointsToUse:f.lp?Number(f.lp.value)||0:0}});
+    closeModal();payModal(jr,num,f.p.value)}catch(er){$("#je").textContent=errText(er)}};
 }
 /* ---------- buyer ---------- */
 const MS={pending_payment:"بانتظار الدفع",held:"مدفوع ومؤكد",refunded:"تم الاسترداد",handed_over:"تم التسليم",cancelled:"ملغي"};
@@ -278,10 +278,22 @@ async function rOrders(){
     <div class="muted">${m.quantity} × ${egp(m.unitPrice)} = <b>${egp(m.total)}</b> · ${esc(m.sellerName||"")}</div>
     <div class="muted">${esc(FUL[m.fulfillmentStatus]||"")}${m.pickupLabel?" · استلام: "+esc(m.pickupLabel):""}${m.trackingNumber?" · تتبع: "+esc(m.trackingNumber):""}</div>
     ${m.paymentReviewNote?`<div class="err">سبب الرفض: ${esc(m.paymentReviewNote)}</div>`:""}
-    <div class="row" style="margin-top:8px">${canPay?`<button class="btn sm" data-rc="${esc(m.membershipId)}">رفع إيصال التحويل</button>`:""}${m.status==="pending_payment"&&m.fulfillmentStatus==="not_started"?`<button class="btn alt sm" data-cx="${esc(m.membershipId)}">إلغاء</button>`:""}${["delivered","picked_up"].includes(m.fulfillmentStatus)?`<button class="btn alt sm" data-rv="${esc(m.membershipId)}">قيّم</button>`:""}</div></div>`}).join("")||'<div class="panel muted">لا توجد طلبات بعد. ابدأ من صفحة الصفقات.</div>'}`;
+    <div class="row" style="margin-top:8px">${canPay?`<button class="btn sm" data-rc="${esc(m.membershipId)}">ارفع إيصال التحويل الآن</button>`:""}${m.status==="pending_payment"&&m.fulfillmentStatus==="not_started"?`<button class="btn alt sm" data-cx="${esc(m.membershipId)}">إلغاء</button>`:""}${["delivered","picked_up"].includes(m.fulfillmentStatus)?`<button class="btn alt sm" data-rv="${esc(m.membershipId)}">قيّم</button>`:""}</div></div>`}).join("")||'<div class="panel muted">لا توجد طلبات بعد. ابدأ من صفحة الصفقات.</div>'}`;
   document.querySelectorAll("[data-cx]").forEach(b=>b.onclick=wrap(async()=>{if(!confirm("إلغاء الطلب؟"))return;await api("/api/v1/me/memberships/"+b.dataset.cx,{method:"DELETE"});toast("تم الإلغاء");render()}));
   document.querySelectorAll("[data-rc]").forEach(b=>b.onclick=()=>receiptModal(b.dataset.rc));
   document.querySelectorAll("[data-rv]").forEach(b=>b.onclick=()=>reviewModal(b.dataset.rv));
+}
+function payModal(jr,num,method){
+  const amt=(Number(jr.amountMinor)||0)/100;const exp=jr.reservationExpiresAt?new Date(jr.reservationExpiresAt).toLocaleTimeString("ar-EG",{hour:"2-digit",minute:"2-digit"}):"";
+  modal(`<h2 style="margin-top:0">تم حجز مكانك، كمّل الدفع</h2>
+  <ol style="padding-inline-start:20px;line-height:1.9"><li>حوّل <b>${egp(amt)}</b> بالظبط ${method==="instapay"?"عبر إنستا باي":"عبر فودافون كاش"} على الرقم <b dir="ltr">${esc(num)}</b> <button type="button" class="btn alt sm" id="cpn">نسخ الرقم</button></li><li>صوّر شاشة التحويل (الإيصال)</li><li>ارفعها هنا بالأسفل</li></ol>
+  ${exp?`<p class="muted">المكان محجوز لك لحد ${exp}.</p>`:""}
+  <form id="rf"><label>صورة الإيصال</label><input type="file" name="f" accept="image/*" required><label>رقم العملية (اختياري)</label><input name="r"><div class="err" id="re"></div><div class="row"><button class="btn">إرسال الإيصال</button><button type="button" class="btn alt" id="later">هرفعه بعدين من طلباتي</button></div></form>`);
+  $("#cpn").onclick=()=>{navigator.clipboard?.writeText(num);toast("تم نسخ الرقم")};
+  $("#later").onclick=()=>{closeModal();go("orders")};
+  $("#rf").onsubmit=async e=>{e.preventDefault();try{const url=await shrink(e.target.f.files[0]);
+    await api(`/api/v1/me/memberships/${jr.membershipId}/payment-receipt`,{method:"POST",body:{receiptDataUrl:url,transferReference:e.target.r.value.trim()||null}});
+    closeModal();toast("وصل الإيصال. هنراجعه ونأكد لك");go("orders")}catch(er){$("#re").textContent=errText(er)}};
 }
 function receiptModal(id){
   modal(`<h2>رفع إيصال التحويل</h2><form id="rf"><label>صورة الإيصال</label><input type="file" name="f" accept="image/*" required><label>رقم العملية (اختياري)</label><input name="r"><div class="err" id="re"></div><div class="row"><button class="btn">إرسال</button><button type="button" class="btn alt" onclick="closeModal()">إلغاء</button></div></form>`);
@@ -347,9 +359,24 @@ async function rAPay(){
 }
 async function rADeals(){
   const {deals}=await api("/api/v1/admin/dashboard");
-  $("#app").innerHTML=`<h1>مراجعة العروض</h1>`+(Array.isArray(deals)?deals:[]).map(d=>`<div class="panel"><div class="row"><b>${esc(d.emoji)} ${esc(d.name)}</b><span class="pill ${RS[d.reviewStatus]?.[1]||""}">${RS[d.reviewStatus]?.[0]||esc(d.status)}</span><span class="sp"></span><span class="price">${egp(d.price)}</span></div><div class="muted">${esc(d.sellerName||"")} · الحد الأدنى ${d.moq} · المخزون ${d.stockQuantity} · محجوز ${d.committedQuantity}</div><div class="row" style="margin-top:8px">${d.status!=="active"?`<button class="btn sm" data-da="${esc(d.id)}" data-a="approve">اعتماد ونشر</button>`:`<button class="btn alt sm" data-da="${esc(d.id)}" data-a="pause">إيقاف</button>`}${d.status==="draft"?`<button class="btn red sm" data-da="${esc(d.id)}" data-a="reject">رفض</button>`:""}</div></div>`).join("");
+  $("#app").innerHTML=`<h1>مراجعة العروض</h1>`+(Array.isArray(deals)?deals:[]).map(d=>`<div class="panel"><div class="row"><b>${esc(d.emoji)} ${esc(d.name)}</b><span class="pill ${RS[d.reviewStatus]?.[1]||""}">${RS[d.reviewStatus]?.[0]||esc(d.status)}</span><span class="sp"></span><span class="price">${egp(d.price)}</span></div><div class="muted">${esc(d.sellerName||"")} · الحد الأدنى ${d.moq} · المخزون ${d.stockQuantity} · محجوز ${d.committedQuantity}</div><div class="row" style="margin-top:8px">${d.status!=="active"?`<button class="btn sm" data-da="${esc(d.id)}" data-a="approve">اعتماد ونشر</button>`:`<button class="btn alt sm" data-da="${esc(d.id)}" data-a="pause">إيقاف</button>`}${d.status==="draft"?`<button class="btn red sm" data-da="${esc(d.id)}" data-a="reject">رفض</button>`:""}<button class="btn alt sm" data-dd="${esc(d.id)}">التفاصيل</button></div></div>`).join("");
+  window._ad=Array.isArray(deals)?deals:[];document.querySelectorAll("[data-dd]").forEach(b=>b.onclick=wrap(()=>dealDetail(b.dataset.dd)));
   if(!$("#app").querySelector(".panel"))$("#app").insertAdjacentHTML("beforeend",'<div class="panel muted">لا توجد عروض.</div>');
   document.querySelectorAll("[data-da]").forEach(b=>b.onclick=wrap(async()=>{await api("/api/v1/admin/deals/"+b.dataset.da,{method:"PATCH",body:{action:b.dataset.a}});toast("تم");render()}));
+}
+async function dealDetail(id){
+  const d=window._ad.find(x=>x.id===id);if(!d)return;const {seller:s}=await api("/api/v1/admin/sellers/"+d.sellerId);
+  const disc=d.retailPrice>d.price?Math.round((1-d.price/d.retailPrice)*100):0;
+  modal(`<h2 style="margin-top:0">${esc(d.emoji)} ${esc(d.name)}</h2><table>
+  <tr><th>المتجر</th><td>${esc(s.businessName||d.sellerName||"")}</td></tr>
+  <tr><th>سعر المحل</th><td>${egp(d.retailPrice)}</td></tr><tr><th>سعر المجموعة</th><td><b>${egp(d.price)}</b> ${disc?`(وفر ${disc}%)`:""}</td></tr>
+  <tr><th>الحد الأدنى / المحجوز</th><td>${d.moq} / ${d.committedQuantity}</td></tr><tr><th>المخزون</th><td>${d.stockQuantity}</td></tr>
+  <tr><th>نقطة التسليم</th><td>${esc(d.location||"")}</td></tr><tr><th>ينتهي</th><td>${new Date(d.endsAt).toLocaleString("ar-EG",{dateStyle:"medium",timeStyle:"short"})}</td></tr></table>
+  <h3>بيانات التاجر</h3><table><tr><th>الاسم</th><td>${esc(s.fullName||"")}</td></tr><tr><th>هاتف</th><td dir="ltr">${esc(s.businessPhone||s.phone||"-")}</td></tr><tr><th>إيميل</th><td dir="ltr">${esc(s.email||"-")}</td></tr><tr><th>العنوان</th><td>${esc(s.businessAddress||"-")}</td></tr>
+  <tr><th>على المنصة منذ</th><td>${new Date(s.joinedAt).toLocaleDateString("ar-EG")}</td></tr>
+  <tr><th>مبيعات المتجر</th><td>${s.unitsSold} قطعة · ${s.ordersPaid} طلب مدفوع · ${egp(s.revenue)}</td></tr><tr><th>عروضه</th><td>${s.dealsTotal} (نشط ${s.dealsActive})</td></tr></table>
+  <div class="row" style="margin-top:10px">${(s.businessPhone||s.phone)?`<a class="btn wa" target="_blank" rel="noopener" href="${waLink(s.businessPhone||s.phone)}">واتساب التاجر</a><a class="btn alt" href="tel:${esc(s.businessPhone||s.phone)}">اتصال</a>`:""}<button class="btn alt" id="mp">ملف التاجر</button><button class="btn" onclick="closeModal()">إغلاق</button></div>`);
+  $("#mp").onclick=()=>modal(`<h2 style="margin-top:0">${esc(s.businessName||s.fullName)}</h2><p class="muted">${s.isActive?"الحساب نشط":"الحساب موقوف"}</p><table>${s.deals.map(x=>`<tr><td>${esc(x.emoji)} ${esc(x.name)}</td><td>${egp(x.price)}</td><td>${esc((RS[x.status==="draft"?"pending":x.status==="active"?"approved":"rejected"]||[""])[0])}</td></tr>`).join("")}</table><div class="row" style="margin-top:10px"><button class="btn" onclick="closeModal()">إغلاق</button></div>`)
 }
 async function rAOrders(){
   const {orders}=await api("/api/v1/admin/orders");window._ao=orders;

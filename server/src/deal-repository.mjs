@@ -1030,6 +1030,27 @@ export class DealRepository {
     return { summary: counts.rows[0], deals, users }
   }
 
+  async adminSellerProfile(userId) {
+    const { rows } = await this.pool.query(
+      `SELECT u.id, u.full_name, u.email, u.phone, u.is_active, u.created_at, sp.id AS supplier_id,
+              sp.business_name, sp.business_address, sp.business_phone,
+              (SELECT count(*)::int FROM deals d WHERE d.supplier_id = sp.id) AS deals_total,
+              (SELECT count(*)::int FROM deals d WHERE d.supplier_id = sp.id AND d.status = 'active' AND d.ends_at > now()) AS deals_active,
+              COALESCE((SELECT sum(m.quantity) FROM deal_memberships m JOIN deals d ON d.id = m.deal_id WHERE d.supplier_id = sp.id AND m.status IN ('held','handed_over')), 0)::int AS units_sold,
+              COALESCE((SELECT sum(m.buyer_total_minor) FROM deal_memberships m JOIN deals d ON d.id = m.deal_id WHERE d.supplier_id = sp.id AND m.status IN ('held','handed_over')), 0)::bigint AS revenue_minor,
+              (SELECT count(*)::int FROM deal_memberships m JOIN deals d ON d.id = m.deal_id WHERE d.supplier_id = sp.id AND m.status IN ('held','handed_over')) AS orders_paid
+       FROM users u JOIN supplier_profiles sp ON sp.user_id = u.id WHERE u.id = $1`, [userId])
+    const r = rows[0]
+    if (!r) return null
+    const { rows: deals } = await this.pool.query(
+      `SELECT d.id, p.name, p.emoji, d.status, d.unit_price_minor, d.moq FROM deals d JOIN products p ON p.id = d.product_id
+       WHERE d.supplier_id = $1 ORDER BY d.created_at DESC LIMIT 20`, [r.supplier_id])
+    return { id: r.id, fullName: r.full_name, email: r.email, phone: r.phone, isActive: r.is_active, joinedAt: r.created_at,
+      businessName: r.business_name, businessAddress: r.business_address, businessPhone: r.business_phone,
+      dealsTotal: r.deals_total, dealsActive: r.deals_active, unitsSold: r.units_sold, ordersPaid: r.orders_paid, revenue: Number(r.revenue_minor) / 100,
+      deals: deals.map((d) => ({ id: d.id, name: d.name, emoji: d.emoji, status: d.status, price: Number(d.unit_price_minor) / 100, moq: d.moq })) }
+  }
+
   async adminDeals() {
     const { rows } = await this.pool.query(
       `SELECT d.id, p.name, p.category, p.emoji, p.unit_label AS unit,

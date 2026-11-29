@@ -846,6 +846,14 @@ app.patch("/api/v1/admin/support-tickets/:ticketId", async (request, reply) => {
   return reply.send({ ticket: await repository.updateSupportTicket({ ticketId: request.params.ticketId, adminId: identity.sub, status, reply: response }) })
 })
 
+app.get("/api/v1/admin/sellers/:userId", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  if (!isUuid(request.params.userId)) return reply.code(400).send({ error: "invalid_user_id" })
+  const seller = await repository.adminSellerProfile(request.params.userId)
+  if (!seller) return reply.code(404).send({ error: "seller_not_found" })
+  return reply.send({ seller })
+})
+
 app.get("/api/v1/admin/orders", async (request, reply) => {
   await requireAuthenticated(request, "admin")
   const limit = Number(request.query.limit ?? 100)
