@@ -206,8 +206,9 @@ async function rStore(){
   const q=new URLSearchParams({lat:loc.lat,lng:loc.lng,radius_km:5});
   const [{seller:sl},{deals:all}]=await Promise.all([api(`/api/v1/sellers/${storeId}/profile`),api("/api/v1/deals/nearby?"+q)]);
   const deals=all.filter(d=>d.sellerUserId===storeId);
+  let rv="";if(await feat("seller_ratings")&&sl.reviews?.length){const c=[0,0,0,0,0];sl.reviews.forEach(r=>c[r.rating-1]++);const n=sl.reviews.length;rv=`<div class="panel"><b>آراء المشترين</b>${[5,4,3,2,1].map(i=>`<div class="row" style="gap:8px"><span class="stars">${i}★</span><div style="flex:1;background:#e8e4da;border-radius:6px;height:8px"><div style="width:${Math.round(c[i-1]/n*100)}%;background:#e0a800;height:8px;border-radius:6px"></div></div><span class="muted">${c[i-1]}</span></div>`).join("")}${sl.reviews.slice(0,5).map(r=>`<div style="margin-top:8px"><span class="stars">${"★".repeat(r.rating)}</span> <b>${esc(r.reviewerName||"")}</b><p style="margin:.2em 0 0">${esc(r.comment)}</p></div>`).join("")}</div>`}
   $("#app").innerHTML=`<div class="row"><button class="btn alt sm" id="bk">← رجوع</button></div><div class="panel"><h1 style="margin:0">🏪 ${esc(sl.name)}${sl.verified?" ✓":""}</h1><p class="sub">${sl.rating?`<span class="stars">★</span> ${sl.rating} من ${sl.reviewCount} تقييم`:"لا توجد تقييمات بعد"} · ${sl.completedOrders} طلب مكتمل · ${deals.length} عرض نشط</p><button class="btn alt sm" id="rvw">التقييمات</button></div>
-  <div class="grid">${deals.map(dealCard).join("")||'<div class="panel muted">لا توجد عروض نشطة لهذا المتجر حاليًا.</div>'}</div>`;
+  ${rv}<div class="grid">${deals.map(dealCard).join("")||'<div class="panel muted">لا توجد عروض نشطة لهذا المتجر حاليًا.</div>'}</div>`;
   $("#bk").onclick=()=>go("deals");$("#rvw").onclick=()=>sellerModal(storeId);
   document.querySelectorAll("[data-join]").forEach(b=>b.onclick=()=>{const d=deals.find(x=>x.id===b.dataset.join);if(!me)return authModal("login");if(role()!=="buyer")return toast("الانضمام للمشترين فقط");joinModal(d)});
   document.querySelectorAll("[data-share]").forEach(b=>b.onclick=()=>shareDeal(deals.find(x=>x.id===b.dataset.share)));
@@ -269,6 +270,7 @@ function dealCard(d){
   <div class="row"><button class="btn sp" data-join="${esc(d.id)}" ${d.availableQuantity<1?"disabled":""}>انضم للصفقة</button><button class="btn wa" data-share="${esc(d.id)}" title="مشاركة على واتساب">شارك</button></div></article>`;
 }
 let FEAT=null;
+const feat=async k=>{if(!FEAT)FEAT=(await api("/api/v1/features").catch(()=>({features:{}}))).features;return !!FEAT[k]?.enabled};
 async function shareDeal(d){
   const url=`${location.origin}/?deal=${d.id}${me?.referralCode?"&ref="+me.referralCode:""}`;
   const left=Math.max(0,d.moq-d.committedQuantity);
@@ -352,6 +354,7 @@ async function rOrders(){
   document.querySelectorAll("[data-cx]").forEach(b=>b.onclick=wrap(async()=>{if(!confirm("إلغاء الطلب؟"))return;await api("/api/v1/me/memberships/"+b.dataset.cx,{method:"DELETE"});toast("تم الإلغاء");render()}));
   document.querySelectorAll("[data-rc]").forEach(b=>b.onclick=()=>receiptModal(b.dataset.rc));
   document.querySelectorAll("[data-rv]").forEach(b=>b.onclick=()=>reviewModal(b.dataset.rv));
+  if(await feat("seller_ratings")){document.querySelectorAll("[data-rv]").forEach(b=>{b.textContent="⭐ قيّم البائع";b.classList.remove("alt")});const first=document.querySelector("[data-rv]");const seen=JSON.parse(localStorage.getItem("rvSeen")||"[]");if(first&&!seen.includes(first.dataset.rv)){seen.push(first.dataset.rv);localStorage.setItem("rvSeen",JSON.stringify(seen.slice(-50)));reviewModal(first.dataset.rv)}}
 }
 async function payModal(jr,num,method){
   const smsOn=method==="vodafone_cash"&&(await api("/api/v1/sms/enabled").catch(()=>({}))).enabled;
