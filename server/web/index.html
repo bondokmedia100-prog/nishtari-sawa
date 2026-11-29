@@ -265,14 +265,16 @@ async function joinModal(d){
     closeModal();toast("تم حجز مكانك. حوّل المبلغ وارفع الإيصال من طلباتي");go("orders")}catch(er){$("#je").textContent=errText(er)}};
 }
 /* ---------- buyer ---------- */
-const PAY={pending_payment:"بانتظار التحويل",submitted:"الإيصال قيد المراجعة",paid:"تم الدفع",rejected:"الإيصال مرفوض",cancelled:"ملغي"};
+const MS={pending_payment:"بانتظار الدفع",held:"مدفوع ومؤكد",refunded:"تم الاسترداد",handed_over:"تم التسليم",cancelled:"ملغي"};
+const FM={self_pickup:"استلام من نقطة التسليم",merchant_shipping:"توصيل من التاجر"};
+const PAY={awaiting_transfer:"بانتظار التحويل",pending_payment:"بانتظار التحويل",submitted:"الإيصال قيد المراجعة",paid:"تم الدفع",rejected:"الإيصال مرفوض",cancelled:"ملغي"};
 const FUL={not_started:"بانتظار التجهيز",preparing:"قيد التجهيز",shipped:"تم الشحن",in_transit:"في الطريق",ready_for_pickup:"جاهز للاستلام",delivered:"تم التسليم",picked_up:"تم الاستلام"};
 async function rOrders(){
   const [{memberships}]=await Promise.all([api("/api/v1/me/memberships"),api("/api/v1/config").then(c=>cfg=c).catch(()=>0)]);
   const num=cfg.payment?.methods?.[0]?.accountNumber||"";
   $("#app").innerHTML=`<h1>طلباتي</h1>${num?`<p class="sub">رقم التحويل: <b dir="ltr">${esc(num)}</b></p>`:`<p class="sub">تفاصيل التحويل غير متاحة حاليًا.</p>`}${memberships.map(m=>{
     const canPay=!!num&&m.status==="pending_payment"&&["pending_payment","rejected",undefined,null].includes(m.paymentStatus);
-    return `<div class="panel"><div class="row"><b>${esc(m.emoji)} ${esc(m.name)}</b><span class="sp"></span><span class="pill ${m.paymentStatus==="paid"?"good":m.paymentStatus==="rejected"?"bad":"warn"}">${esc(PAY[m.paymentStatus]||m.status)}</span></div>
+    return `<div class="panel"><div class="row"><b>${esc(m.emoji)} ${esc(m.name)}</b><span class="sp"></span><span class="pill ${m.paymentStatus==="paid"?"good":m.paymentStatus==="rejected"?"bad":"warn"}">${esc(PAY[m.paymentStatus]||MS[m.status]||"قيد المعالجة")}</span></div>
     <div class="muted">${m.quantity} × ${egp(m.unitPrice)} = <b>${egp(m.total)}</b> · ${esc(m.sellerName||"")}</div>
     <div class="muted">${esc(FUL[m.fulfillmentStatus]||"")}${m.pickupLabel?" · استلام: "+esc(m.pickupLabel):""}${m.trackingNumber?" · تتبع: "+esc(m.trackingNumber):""}</div>
     ${m.paymentReviewNote?`<div class="err">سبب الرفض: ${esc(m.paymentReviewNote)}</div>`:""}
@@ -350,8 +352,19 @@ async function rADeals(){
   document.querySelectorAll("[data-da]").forEach(b=>b.onclick=wrap(async()=>{await api("/api/v1/admin/deals/"+b.dataset.da,{method:"PATCH",body:{action:b.dataset.a}});toast("تم");render()}));
 }
 async function rAOrders(){
-  const {orders}=await api("/api/v1/admin/orders");
-  $("#app").innerHTML=`<h1>كل الطلبات</h1><table><tr><th>المنتج</th><th>المشتري</th><th>الكمية</th><th>الإجمالي</th><th>الدفع</th><th>التنفيذ</th></tr>${orders.map(o=>`<tr><td>${esc(o.emoji)} ${esc(o.name)}</td><td>${esc(o.buyerName||"")}</td><td>${o.quantity}</td><td>${egp(o.total)}</td><td>${esc(PAY[o.paymentStatus]||o.status)}</td><td>${esc(FUL[o.fulfillmentStatus]||"")}</td></tr>`).join("")||'<tr><td colspan="6" class="muted">لا توجد طلبات.</td></tr>'}</table>`;
+  const {orders}=await api("/api/v1/admin/orders");window._ao=orders;
+  const dt=x=>x?new Date(x).toLocaleString("ar-EG",{dateStyle:"medium",timeStyle:"short"}):"";
+  $("#app").innerHTML=`<h1>كل الطلبات</h1><div style="overflow-x:auto"><table><tr><th>المنتج</th><th>المتجر</th><th>المشتري</th><th>الكمية</th><th>الإجمالي</th><th>الدفع</th><th>التنفيذ</th><th>التاريخ</th></tr>${orders.map((o,i)=>`<tr data-oi="${i}" style="cursor:pointer"><td>${esc(o.emoji)} ${esc(o.name)}</td><td>${esc(o.sellerName||"")}</td><td>${esc(o.buyerName||"")}<div class="muted" dir="ltr">${esc(o.buyerPhone||o.buyerEmail||"")}</div></td><td>${o.quantity}</td><td>${egp(o.total)}</td><td>${esc(PAY[o.paymentStatus]||MS[o.status]||"قيد المعالجة")}</td><td>${esc(FUL[o.fulfillmentStatus]||"بانتظار التجهيز")}</td><td>${dt(o.createdAt)}</td></tr>`).join("")||'<tr><td colspan="8" class="muted">لا توجد طلبات.</td></tr>'}</table></div>`;
+  document.querySelectorAll("[data-oi]").forEach(r=>r.onclick=()=>{const o=orders[r.dataset.oi];
+    modal(`<h2 style="margin-top:0">${esc(o.emoji)} ${esc(o.name)}</h2><table>
+    <tr><th>المتجر</th><td>${esc(o.sellerName||"")}</td></tr><tr><th>المشتري</th><td>${esc(o.buyerName||"")}</td></tr>
+    <tr><th>هاتف المشتري</th><td dir="ltr">${esc(o.buyerPhone||"-")}</td></tr><tr><th>إيميل المشتري</th><td dir="ltr">${esc(o.buyerEmail||"-")}</td></tr>
+    <tr><th>الكمية</th><td>${o.quantity} ${esc(o.unit||"")}</td></tr><tr><th>سعر الوحدة</th><td>${egp(o.unitPrice)}</td></tr><tr><th>الإجمالي</th><td><b>${egp(o.total)}</b></td></tr>
+    <tr><th>طريقة الاستلام</th><td>${esc(FM[o.fulfillmentMethod]||"")}${o.pickupLabel?" · "+esc(o.pickupLabel):""}${o.shippingAddress?" · "+esc(typeof o.shippingAddress==="string"?o.shippingAddress:JSON.stringify(o.shippingAddress)):""}</td></tr>
+    <tr><th>الدفع</th><td>${esc(PAY[o.paymentStatus]||MS[o.status]||"قيد المعالجة")} · ${o.paymentMethod==="instapay"?"إنستا باي":"فودافون كاش"}</td></tr><tr><th>التنفيذ</th><td>${esc(FUL[o.fulfillmentStatus]||"بانتظار التجهيز")}</td></tr>
+    <tr><th>التاريخ</th><td>${dt(o.createdAt)}</td></tr></table>
+    <div class="row" style="margin-top:10px">${o.paymentStatus&&o.paymentStatus!=="awaiting_transfer"?'<button class="btn alt" id="orc">عرض الإيصال</button>':""}${o.buyerPhone?`<a class="btn wa" target="_blank" rel="noopener" href="${waLink(o.buyerPhone)}">واتساب المشتري</a>`:""}<button class="btn" onclick="closeModal()">إغلاق</button></div>`);
+    const b=$("#orc");if(b)b.onclick=wrap(async()=>{const x=await api(`/api/v1/admin/payments/${o.membershipId}/receipt`,{raw:true});if(!x.ok)throw new Error("payment_receipt_not_found");const u=URL.createObjectURL(await x.blob());modal(`<img src="${u}" style="width:100%;border-radius:10px" alt=""><div class="row" style="margin-top:10px"><button class="btn" onclick="closeModal()">إغلاق</button></div>`)})})
 }
 async function rInvite(){
   const r=await api("/api/v1/me/referral");const url=`${location.origin}/?ref=${r.code}`;
