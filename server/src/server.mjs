@@ -781,7 +781,7 @@ app.get("/api/v1/me/cod-status", async (request, reply) => {
   const identity = requireRole(authenticated(request), "buyer")
   const lock = await flag(pool, "cod_lock")
   if (!lock.enabled) return reply.send({ locked: false })
-  const n = await codFailedCount(pool, identity.subject)
+  const n = await codFailedCount(pool, identity.sub)
   return reply.send({ locked: n >= Number(lock.config.maxFailed ?? 2), failed: n })
 })
 
