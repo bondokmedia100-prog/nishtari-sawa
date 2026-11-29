@@ -1,4 +1,5 @@
 import { postPublicWebhook } from "./webhook-transport.mjs"
+import { sendWaText, waConfigured } from "./whatsapp.mjs"
 
 const RETRY_LIMIT = 8
 const CLAIM_QUERY = `
@@ -46,6 +47,8 @@ export function startNotificationDispatcher(pool, logger, {
     try {
       if (channel === "n8n") {
         await deliverWebhook(pool, event, webhookConfig, webhookPoster)
+      } else if (channel === "wa") {
+        await deliverWhatsApp(pool, event)
       } else {
         await deliverPush(pool, event, fetcher)
         await pool.query("UPDATE notification_outbox SET sent_at = now(), locked_at = NULL, last_error = NULL, payload = '{}'::jsonb WHERE id = $1", [event.id])
@@ -74,7 +77,8 @@ export function startNotificationDispatcher(pool, logger, {
       for (let i = 0; i < 25 && !stopped; i += 1) {
         const sentN8n = webhookConfig?.webhookUrl && webhookConfig?.webhookSecret ? await deliver("n8n", webhookConfig) : false
         const sentPush = await deliver("push", webhookConfig)
-        if (!sentN8n && !sentPush) break
+        const sentWa = waConfigured() ? await deliver("wa", webhookConfig) : false
+        if (!sentN8n && !sentPush && !sentWa) break
       }
     } catch (error) {
       logger?.error({ error }, "Notification dispatcher failed")
@@ -173,4 +177,18 @@ async function deliverPush(pool, event, fetcher) {
       }
     }
   }
+}
+
+async function deliverWhatsApp(pool, event) {
+  const { rows } = await pool.query("SELECT phone, is_active, phone_verified_at FROM users WHERE id = $1", [event.user_id])
+  const user = rows[0]
+  if (!user?.is_active || !user.phone || !user.phone_verified_at || !event.payload?.text) {
+    await pool.query(
+      "UPDATE notification_outbox SET suppressed_at = now(), locked_at = NULL, last_error = 'suppressed:no_verified_phone', payload = '{}'::jsonb WHERE id = $1",
+      [event.id],
+    )
+    return
+  }
+  await sendWaText(pool, user.phone, event.payload.text, "status")
+  await pool.query("UPDATE notification_outbox SET sent_at = now(), locked_at = NULL, last_error = NULL, payload = '{}'::jsonb WHERE id = $1", [event.id])
 }

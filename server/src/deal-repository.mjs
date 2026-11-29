@@ -759,6 +759,8 @@ export class DealRepository {
       if (!rows[0]) throw httpError(404, "refund_not_needed")
       await client.query("UPDATE payments SET refund_status = 'done', refund_note = $2, refunded_at = now() WHERE membership_id = $1", [membershipId, note || null])
       await client.query("UPDATE deal_memberships SET status = 'refunded' WHERE id = $1", [membershipId])
+      const { rows: who } = await client.query("SELECT m.buyer_id, p.name FROM deal_memberships m JOIN deals d ON d.id = m.deal_id JOIN products p ON p.id = d.product_id WHERE m.id = $1", [membershipId])
+      if (who[0]) await enqueueWhatsAppEvent(client, "order.refunded", who[0].buyer_id, { order: { id: membershipId, productName: who[0].name } })
       await client.query("COMMIT")
       return { membershipId, refundStatus: "done" }
     } catch (e) { await client.query("ROLLBACK"); throw e } finally { client.release() }

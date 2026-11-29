@@ -9,6 +9,7 @@ import { startNotificationDispatcher } from "./notification-dispatcher.mjs"
 import { enqueueWhatsAppEvent } from "./notifications.mjs"
 import { hashNonce, verifyProviderToken } from "./social-auth.mjs"
 import { encryptWebhookSecret, isValidWebhookSecret, isValidWebhookUrl } from "./integration-secrets.mjs"
+import { checkPhoneCode, sendPhoneCode, waConfigured } from "./whatsapp.mjs"
 import { PRODUCT_CATEGORIES, isHttpsUrl, normalizeProductCategory, parseEgyptianLocation, parseProductImageDataUrl } from "./marketplace-validation.mjs"
 
 const { Pool } = pg
@@ -30,6 +31,17 @@ const defaultManualPaymentPhone = process.env.MANUAL_PAYMENT_PHONE ?? ""
 async function currentManualPaymentPhone() {
   const { rows } = await pool.query("SELECT manual_phone FROM payment_settings WHERE id = true")
   return rows[0]?.manual_phone || defaultManualPaymentPhone || null
+}
+async function userOut(row) {
+  const { rows } = await pool.query("SELECT phone_verified_at FROM users WHERE id = $1", [row.id])
+  return { ...publicUser(row), phoneVerified: Boolean(rows[0]?.phone_verified_at) }
+}
+async function requireVerifiedPhone(identity, reply) {
+  if (!waConfigured()) return false
+  const { rows } = await pool.query("SELECT phone_verified_at FROM users WHERE id = $1", [identity.sub])
+  if (rows[0]?.phone_verified_at) return false
+  reply.code(403).send({ error: "phone_not_verified" })
+  return true
 }
 async function requirePaymentNumber(reply) {
   if (await currentManualPaymentPhone()) return false
@@ -128,6 +140,7 @@ app.get("/api/v1/config", async (_request, reply) => {
     settings: await repository.appSettings(),
     authProviders: publicAuthProviders(),
     programProfile: await repository.programProfile(),
+    verification: { required: waConfigured() },
     payment: await (async () => { const methods = await manualPaymentMethodsNow(); return { configured: methods.length > 0, methods } })(),
   })
 })
@@ -233,7 +246,7 @@ app.post("/api/v1/auth/register", async (request, reply) => {
   const businessAddress = typeof body.businessAddress === "string" ? body.businessAddress.trim() : ""
   const businessPhone = normalizePhone(body.businessPhone)
   const phone = normalizePhone(body.phone)
-  const whatsappOptIn = body.whatsappOptIn === true
+  const whatsappOptIn = true
   const locationResult = parseEgyptianLocation(body)
   const settings = await repository.appSettings()
   if (settings.maintenance_mode) return reply.code(503).send({ error: "maintenance_mode" })
@@ -251,7 +264,7 @@ app.post("/api/v1/auth/register", async (request, reply) => {
       businessAddress.length < 5 || businessAddress.length > 300 || !businessPhone)) {
     return reply.code(400).send({ error: "supplier_business_details_required" })
   }
-  if ((body.phone && !phone) || (whatsappOptIn && !phone)) return reply.code(400).send({ error: "valid_phone_required_for_whatsapp" })
+  if (!phone) return reply.code(400).send({ error: "valid_phone_required_for_whatsapp" })
 
   const credentials = await hashPassword(password)
   const client = await pool.connect()
@@ -279,10 +292,14 @@ app.post("/api/v1/auth/register", async (request, reply) => {
       await enqueueWhatsAppEvent(client, "customer.registered", rows[0].id, { source: "email" })
     }
     await client.query("COMMIT")
-    return reply.code(201).send({ user: publicUser(rows[0]), accessToken: issueToken(rows[0], jwtSecret) })
+    let verification = { required: waConfigured(), sent: false }
+    if (waConfigured()) {
+      try { await sendPhoneCode(pool, jwtSecret, rows[0]); verification.sent = true } catch { verification.sent = false }
+    }
+    return reply.code(201).send({ user: await userOut(rows[0]), accessToken: issueToken(rows[0], jwtSecret), verification })
   } catch (error) {
-    await client.query("ROLLBACK")
-    if (error.code === "23505") return reply.code(409).send({ error: "email_already_registered" })
+    await client.query("ROLLBACK").catch(() => {})
+    if (error.code === "23505") return reply.code(409).send({ error: /phone/i.test(error.constraint || error.detail || "") ? "phone_already_used" : "email_already_registered" })
     throw error
   } finally {
     client.release()
@@ -305,7 +322,7 @@ app.post("/api/v1/auth/login", async (request, reply) => {
     ? await verifyPassword(password, user.password_salt, user.password_hash)
     : (await verifyPassword(password, "0".repeat(32), "0".repeat(128)), false)
   if (!user || !valid || !user.is_active) return reply.code(401).send({ error: "invalid_credentials" })
-  return reply.send({ user: publicUser(user), accessToken: issueToken(user, jwtSecret) })
+  return reply.send({ user: await userOut(user), accessToken: issueToken(user, jwtSecret) })
 })
 
 app.get("/api/v1/auth/me", async (request, reply) => {
@@ -315,7 +332,28 @@ app.get("/api/v1/auth/me", async (request, reply) => {
     [identity.sub],
   )
   if (!rows[0]?.is_active) return reply.code(401).send({ error: "unauthorized" })
-  return reply.send({ user: publicUser(rows[0]) })
+  return reply.send({ user: await userOut(rows[0]) })
+})
+
+app.post("/api/v1/auth/phone/send", async (request, reply) => {
+  const identity = await requireAuthenticated(request, "buyer", "supplier")
+  const { rows } = await pool.query("SELECT id, phone FROM users WHERE id = $1", [identity.sub])
+  let user = rows[0]
+  if (request.body?.phone) {
+    const phone = normalizePhone(request.body.phone)
+    if (!phone) return reply.code(400).send({ error: "valid_phone_required_for_whatsapp" })
+    if (phone !== user.phone) {
+      await pool.query("UPDATE users SET phone = $2, phone_verified_at = NULL WHERE id = $1", [user.id, phone])
+      user = { ...user, phone }
+    }
+  }
+  return reply.send(await sendPhoneCode(pool, jwtSecret, user))
+})
+
+app.post("/api/v1/auth/phone/verify", async (request, reply) => {
+  const identity = await requireAuthenticated(request, "buyer", "supplier")
+  const { rows } = await pool.query("SELECT id, phone FROM users WHERE id = $1", [identity.sub])
+  return reply.send(await checkPhoneCode(pool, jwtSecret, rows[0], request.body?.code))
 })
 
 app.get("/api/v1/me/profile", async (request, reply) => {
@@ -338,6 +376,7 @@ app.patch("/api/v1/me/profile", async (request, reply) => {
   }
   const locationResult = parseEgyptianLocation(body, { partial: true })
   if (locationResult.error) return reply.code(400).send({ error: locationResult.error })
+  if (profile.phone !== undefined) await pool.query("UPDATE users SET phone_verified_at = NULL WHERE id = $1 AND phone IS DISTINCT FROM $2", [identity.sub, profile.phone])
   Object.assign(profile, locationResult.location)
   if (identity.role === "supplier") {
     if (Object.hasOwn(body, "businessName")) {
@@ -387,6 +426,7 @@ app.post("/api/v1/me/reviews", async (request, reply) => {
 app.post("/api/v1/me/memberships/:membershipId/payment-receipt", { bodyLimit: 1_500_000 }, async (request, reply) => {
   const identity = await requireAuthenticated(request, "buyer")
   if (await requirePaymentNumber(reply)) return
+  if (await requireVerifiedPhone(identity, reply)) return
   if (!isUuid(request.params.membershipId)) return reply.code(400).send({ error: "invalid_order_id" })
   const receiptResult = parseProductImageDataUrl(request.body?.receiptDataUrl, { maxBytes: 1024 * 1024 })
   if (receiptResult.error) return reply.code(400).send({ error: "invalid_payment_receipt" })
@@ -654,6 +694,7 @@ app.patch("/api/v1/seller/deals/:dealId/inventory", async (request, reply) => {
 
 app.post("/api/v1/seller/deals", { bodyLimit: 512 * 1024 }, async (request, reply) => {
   const identity = await requireAuthenticated(request, "supplier")
+  if (await requireVerifiedPhone(identity, reply)) return
   const body = request.body ?? {}
   const settings = await repository.appSettings()
   if (settings.maintenance_mode) return reply.code(503).send({ error: "maintenance_mode" })
@@ -1105,6 +1146,7 @@ app.patch("/api/v1/admin/users/:userId", async (request, reply) => {
 app.post("/api/v1/deals/:dealId/memberships", async (request, reply) => {
   const identity = await requireAuthenticated(request, "buyer")
   if (await requirePaymentNumber(reply)) return
+  if (await requireVerifiedPhone(identity, reply)) return
   if (!isUuid(request.params.dealId)) return reply.code(400).send({ error: "invalid_deal_id" })
   const requestKey = request.headers["idempotency-key"]
   if (typeof requestKey !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(requestKey)) {

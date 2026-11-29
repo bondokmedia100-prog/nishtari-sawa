@@ -49,6 +49,7 @@ table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(-
   <div class="brand" id="brand"><span class="mark">س</span><span>نشتري سوا</span></div>
   <nav id="nav"></nav><div class="who" id="who"></div>
 </div></header>
+<div id="vbar"></div>
 <main id="app"></main>
 <footer>نشتري سوا · الدفع بتحويل فودافون كاش أو إنستا باي ومراجعة الإيصال قبل التأكيد · <a href="#" id="privacy">الخصوصية</a></footer>
 <div id="toast"></div><div id="modal"></div>
@@ -57,7 +58,7 @@ table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(-
 const $=s=>document.querySelector(s);
 const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const egp=n=>new Intl.NumberFormat("ar-EG",{maximumFractionDigits:2}).format(Number(n)||0)+" ج.م";
-const ERR={valid_phone_required_for_whatsapp:"اكتب رقم هاتف صحيح مثل 01012345678",payment_number_not_set:"الدفع غير مفعّل حاليًا",refund_not_needed:"هذا الطلب لا يحتاج استرداد",insufficient_loyalty_points:"رصيد النقاط غير كافٍ",invalid_credentials:"البريد أو كلمة المرور غير صحيحة",too_many_auth_attempts:"محاولات كتير. جرّب بعد 15 دقيقة",password_must_be_12_to_128_characters:"كلمة المرور لازم تكون من 12 حرف لحد 128",valid_name_and_email_required:"اكتب الاسم وبريد صحيح",email_already_registered:"البريد ده مسجل قبل كده",unauthorized:"سجّل دخولك الأول",maintenance_mode:"الخدمة في صيانة مؤقتة",buyer_registration_paused:"تسجيل المشترين متوقف حاليًا",seller_registration_paused:"تسجيل البائعين متوقف حاليًا",supplier_business_details_required:"اكتب اسم النشاط وعنوانه ورقم هاتف بصيغة +20...",orders_disabled:"الطلبات متوقفة حاليًا",invalid_payment_phone:"رقم غير صحيح",payment_rejection_note_required:"اكتب سبب الرفض",deal_creation_paused:"إضافة العروض متوقفة حاليًا"};
+const ERR={phone_not_verified:"فعّل رقم واتساب بالكود الأول",phone_required:"اكتب رقم واتساب",code_cooldown:"استنى دقيقة قبل ما تطلب كود تاني",too_many_codes:"طلبت أكواد كتير. جرّب بعد ساعة",code_not_sent:"تعذر إرسال الكود الآن. حاول بعد شوية",whatsapp_unavailable:"التفعيل غير متاح حاليًا",invalid_code:"اكتب الكود المكوّن من 6 أرقام",code_expired:"الكود انتهى. اطلب كود جديد",wrong_code:"الكود غلط",too_many_attempts:"محاولات كتير. اطلب كود جديد",phone_already_used:"الرقم ده مفعّل على حساب تاني",valid_phone_required_for_whatsapp:"اكتب رقم هاتف صحيح مثل 01012345678",payment_number_not_set:"الدفع غير مفعّل حاليًا",refund_not_needed:"هذا الطلب لا يحتاج استرداد",insufficient_loyalty_points:"رصيد النقاط غير كافٍ",invalid_credentials:"البريد أو كلمة المرور غير صحيحة",too_many_auth_attempts:"محاولات كتير. جرّب بعد 15 دقيقة",password_must_be_12_to_128_characters:"كلمة المرور لازم تكون من 12 حرف لحد 128",valid_name_and_email_required:"اكتب الاسم وبريد صحيح",email_already_registered:"البريد ده مسجل قبل كده",unauthorized:"سجّل دخولك الأول",maintenance_mode:"الخدمة في صيانة مؤقتة",buyer_registration_paused:"تسجيل المشترين متوقف حاليًا",seller_registration_paused:"تسجيل البائعين متوقف حاليًا",supplier_business_details_required:"اكتب اسم النشاط وعنوانه ورقم هاتف بصيغة +20...",orders_disabled:"الطلبات متوقفة حاليًا",invalid_payment_phone:"رقم غير صحيح",payment_rejection_note_required:"اكتب سبب الرفض",deal_creation_paused:"إضافة العروض متوقفة حاليًا"};
 const errText=e=>ERR[e.message]||("حصل خطأ: "+e.message);
 let token=localStorage.getItem("ns_token"),me=null,cfg={},view="deals",cats=[],loc={lat:30.0444,lng:31.2357,label:"وسط القاهرة"},catFilter="all";
 async function api(path,opt={}){
@@ -66,7 +67,7 @@ async function api(path,opt={}){
   const r=await fetch(path,{...opt,headers:h,body:opt.body&&!(opt.body instanceof Blob)?JSON.stringify(opt.body):opt.body});
   if(opt.raw)return r;
   const b=await r.json().catch(()=>({}));
-  if(!r.ok){if(r.status===401&&token){logout(true)}throw Object.assign(new Error(b.error||("server_"+r.status)),{status:r.status})}
+  if(!r.ok){if(r.status===401&&token){logout(true)}if(b.error==="phone_not_verified"&&me)setTimeout(()=>otpModal(false),50);throw Object.assign(new Error(b.error||("server_"+r.status)),{status:r.status})}
   return b;
 }
 function toast(t){const e=$("#toast");e.textContent=t;e.style.display="block";clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display="none",3800)}
@@ -84,6 +85,8 @@ function chrome(){
   $("#nav").innerHTML=navItems().map(([k,t])=>`<button data-v="${k}" class="${view===k?"on":""}">${t}</button>`).join("")+(installEv||isIOS()&&!standalone()?`<button id="inst">تثبيت التطبيق</button>`:"");
   $("#inst")?.addEventListener("click",installApp);
   $("#who").innerHTML=me?`${esc(me.name)} · <a href="#" id="lo" style="color:#fff">خروج</a>`:`<button class="btn sm alt" id="li">دخول / تسجيل</button>`;
+  $("#vbar").innerHTML=me&&cfg.verification?.required&&me.phoneVerified===false?`<div style="background:#fdf1d9;color:#6b4500;text-align:center;padding:8px;font-size:.92rem">رقم واتساب غير مفعّل. <button class="link" id="vb">فعّله الآن</button></div>`:"";
+  $("#vb")?.addEventListener("click",()=>otpModal(false));
   $("#lo")?.addEventListener("click",e=>{e.preventDefault();logout()});$("#li")?.addEventListener("click",()=>authModal("login"));
 }
 let installEv=null;const isIOS=()=>/iphone|ipad|ipod/i.test(navigator.userAgent),standalone=()=>matchMedia("(display-mode: standalone)").matches||navigator.standalone;
@@ -96,6 +99,17 @@ const waLink=(p,t)=>`https://wa.me/${waNum(p)}?text=${encodeURIComponent(t)}`;
 document.addEventListener("click",e=>{const b=e.target.closest("#nav button[data-v]");if(b)go(b.dataset.v)});
 $("#brand").onclick=()=>go("deals");
 $("#privacy").onclick=e=>{e.preventDefault();modal(`<h2>الخصوصية</h2><p>نجمع الاسم والبريد والهاتف (اختياري) والموقع التقريبي وعنوان التوصيل وصورة إيصال التحويل لتنفيذ طلبك فقط. نشارك بيانات الطلب مع البائع المعني. كلمات المرور مشفرة. للحذف أو الاستفسار تواصل مع الدعم من داخل الحساب.</p><button class="btn" onclick="closeModal()">تمام</button>`)};
+function otpModal(sent){
+  if(!me||me.phoneVerified!==false)return;
+  modal(`<h2>تفعيل رقم واتساب</h2><p class="sub" id="os">${sent?"بعتنا كود من 6 أرقام على واتساب. اكتبه هنا.":"اطلب كود التفعيل وهيوصلك على واتساب."}</p>
+  <form id="of"><label>الكود</label><input name="c" inputmode="numeric" maxlength="6" dir="ltr" autocomplete="one-time-code" style="font-size:1.4rem;letter-spacing:6px;text-align:center">
+  <div class="err" id="oe"></div><div class="row"><button class="btn">تفعيل</button><button type="button" class="btn alt" id="rs">إرسال كود</button><button type="button" class="btn alt" onclick="closeModal()">لاحقًا</button></div>
+  <details style="margin-top:10px"><summary class="muted">الرقم غلط؟ غيّره</summary><label>رقم واتساب الجديد</label><input name="np" dir="ltr" placeholder="01012345678"></details></form>`);
+  const f=$("#of"),rs=$("#rs");let t=sent?60:0;
+  const tick=()=>{if(!$("#rs"))return;rs.disabled=t>0;rs.textContent=t>0?`إعادة الإرسال بعد ${t} ث`:"إرسال كود";if(t>0){t--;setTimeout(tick,1000)}};tick();
+  rs.onclick=async()=>{try{await api("/api/v1/auth/phone/send",{method:"POST",body:f.np.value.trim()?{phone:f.np.value.trim()}:{}});$("#os").textContent="بعتنا الكود على واتساب.";$("#oe").textContent="";t=60;tick()}catch(er){$("#oe").textContent=errText(er)}};
+  f.onsubmit=async e=>{e.preventDefault();try{await api("/api/v1/auth/phone/verify",{method:"POST",body:{code:f.c.value.trim()}});me.phoneVerified=true;closeModal();chrome();toast("تم تفعيل رقمك");render()}catch(er){$("#oe").textContent=errText(er)}};
+}
 function logout(silent){token=null;me=null;localStorage.removeItem("ns_token");view="deals";chrome();render();if(!silent)toast("تم تسجيل الخروج")}
 function go(v){view=v;chrome();render()}
 const qs=new URLSearchParams(location.search);if(qs.get("ref"))localStorage.setItem("ns_ref",qs.get("ref").slice(0,12));
@@ -119,7 +133,7 @@ function authModal(mode){
   ${reg?`<div id="biz" style="display:none"><label>اسم النشاط</label><input name="businessName"><label>عنوان النشاط</label><input name="businessAddress"><label>هاتف النشاط (+20...)</label><input name="businessPhone" placeholder="01012345678"></div>
   <label>المحافظة</label><select name="governorate">${["القاهرة","الجيزة","الإسكندرية","الدقهلية","البحر الأحمر","البحيرة","الفيوم","الغربية","الإسماعيلية","المنوفية","المنيا","القليوبية","الوادي الجديد","السويس","أسوان","أسيوط","بني سويف","بورسعيد","دمياط","الشرقية","جنوب سيناء","كفر الشيخ","مطروح","الأقصر","قنا","شمال سيناء","سوهاج"].map(g=>`<option>${g}</option>`).join("")}</select>
   <label>المدينة / الحي</label><input name="city" required><label>العنوان</label><input name="address" required>
-  <label>الهاتف (اختياري، يسهل التواصل بخصوص الطلب)</label><input name="phone" placeholder="+201000000000">${"" }<label style="color:var(--ink)"><input type="checkbox" name="whatsappOptIn" style="width:auto"> أوافق على استلام تحديثات الطلب على واتساب</label><label>كود دعوة (اختياري)</label><input name="referralCode" value="${esc(localStorage.getItem("ns_ref")||"")}" maxlength="12" dir="ltr">`:""}
+  <label>رقم واتساب (إجباري)</label><input name="phone" placeholder="01012345678" required inputmode="tel" dir="ltr"><div class="muted" style="font-size:.82rem">هنبعتلك كود تفعيل على واتساب، وهنبلغك بحالة طلباتك على نفس الرقم.</div><label>كود دعوة (اختياري)</label><input name="referralCode" value="${esc(localStorage.getItem("ns_ref")||"")}" maxlength="12" dir="ltr">`:""}
   <div class="err" id="aerr"></div>
   <div class="row"><button class="btn">${reg?"إنشاء الحساب":"دخول"}</button><button type="button" class="btn alt" id="sw">${reg?"عندي حساب":"حساب جديد"}</button></div></form>`);
   $("#sw").onclick=()=>authModal(reg?"login":"register");
@@ -127,8 +141,8 @@ function authModal(mode){
   $("#af").onsubmit=async e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.target));
     try{
       let body={email:f.email,password:f.password};let path="/api/v1/auth/login";
-      if(reg){path="/api/v1/auth/register";body={...f,phone:f.phone||undefined,whatsappOptIn:f.whatsappOptIn==="on",referralCode:f.referralCode||undefined,latitude:loc.lat,longitude:loc.lng};if(f.role!=="supplier"){delete body.businessName;delete body.businessAddress;delete body.businessPhone}}
-      const r=await api(path,{method:"POST",body});token=r.accessToken;localStorage.setItem("ns_token",token);me=r.user;await loadRef();localStorage.removeItem("ns_ref");closeModal();
+      if(reg){path="/api/v1/auth/register";body={...f,phone:f.phone,referralCode:f.referralCode||undefined,latitude:loc.lat,longitude:loc.lng};if(f.role!=="supplier"){delete body.businessName;delete body.businessAddress;delete body.businessPhone}}
+      const r=await api(path,{method:"POST",body});token=r.accessToken;localStorage.setItem("ns_token",token);me=r.user;await loadRef();localStorage.removeItem("ns_ref");closeModal();if(reg&&r.verification?.required)setTimeout(()=>otpModal(r.verification.sent),50);
       view=me.role==="admin"?"adash":me.role==="supplier"?"sdeals":"deals";chrome();render();toast("أهلًا "+me.name);
     }catch(er){$("#aerr").textContent=errText(er)}};
 }

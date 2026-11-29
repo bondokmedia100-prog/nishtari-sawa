@@ -1,3 +1,5 @@
+import { waConfigured, waText } from "./whatsapp.mjs"
+
 export async function enqueueWhatsAppEvent(client, eventType, userId, data) {
   const { rows } = await client.query(
     `SELECT id, full_name, phone, whatsapp_opt_in
@@ -14,6 +16,14 @@ export async function enqueueWhatsAppEvent(client, eventType, userId, data) {
       ...data,
     })],
   )
+  const text = waConfigured() ? waText(eventType, data) : null
+  if (text) {
+    await client.query(
+      `INSERT INTO notification_outbox (channel, user_id, event_type, payload)
+       VALUES ('wa', $1, $2, $3::jsonb)`,
+      [customer.id, eventType, JSON.stringify({ text })],
+    )
+  }
   return true
 }
 
