@@ -1,3 +1,4 @@
+import { sendReport, startTelegramScheduler } from "./telegram.mjs"
 import { applyTiers, codFailedCount, flag } from "./features.mjs"
 import Fastify from "fastify"
 import pg from "pg"
@@ -792,7 +793,7 @@ app.get("/api/v1/features", async (request, reply) => {
 app.get("/api/v1/admin/features", async (request, reply) => {
   await requireAuthenticated(request, "admin")
   const { rows } = await pool.query("SELECT key, enabled, config FROM feature_flags")
-  return reply.send({ features: rows })
+  return reply.send({ features: rows.map((r) => r.key === "telegram_report" ? { ...r, config: { chatId: r.config.chatId ?? "", hour: r.config.hour ?? 21, tokenSaved: !!(r.config.botToken || process.env.TELEGRAM_BOT_TOKEN) } } : r) })
 })
 app.patch("/api/v1/admin/features/:key", async (request, reply) => {
   await requireAuthenticated(request, "admin")
@@ -805,10 +806,19 @@ app.patch("/api/v1/admin/features/:key", async (request, reply) => {
     if (request.params.key === "cod_lock") config = { maxFailed: Math.max(1, Math.min(10, Math.floor(Number(c.maxFailed) || 2))) }
     else if (request.params.key === "seller_payouts") config = { feePercent: Math.max(0, Math.min(50, Number(c.feePercent) || 0)), minEgp: Math.max(1, Math.min(100000, Math.floor(Number(c.minEgp) || 100))) }
     else if (request.params.key === "loyalty_tiers") config = { tiers: (Array.isArray(c.tiers) ? c.tiers : []).slice(0, 6).map((t) => ({ name: String(t.name ?? "").slice(0, 30), minPoints: Math.max(0, Math.floor(Number(t.minPoints) || 0)), bonusPercent: Math.max(0, Math.min(50, Number(t.bonusPercent) || 0)) })).filter((t) => t.name).sort((a, b2) => a.minPoints - b2.minPoints) }
-    else if (request.params.key === "telegram_report") config = { chatId: String(c.chatId ?? "").trim().slice(0, 40), hour: Math.max(0, Math.min(23, Math.floor(Number(c.hour) || 21))) }
+    else if (request.params.key === "telegram_report") config = { ...cur.config, chatId: String(c.chatId ?? "").trim().slice(0, 40), hour: Math.max(0, Math.min(23, Math.floor(Number(c.hour) || 21))) }
+    if (request.params.key === "telegram_report" && typeof c.botToken === "string" && /^\d{6,}:[\w-]{20,}$/.test(c.botToken.trim())) config.botToken = c.botToken.trim()
   }
   await pool.query("UPDATE feature_flags SET enabled = $2, config = $3::jsonb WHERE key = $1", [request.params.key, b.enabled === true, JSON.stringify(config)])
   return reply.send({ ok: true })
+})
+app.post("/api/v1/admin/telegram/test", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  try {
+    return reply.send(await sendReport(pool, { force: true }))
+  } catch (e) {
+    return reply.code(400).send({ error: "telegram_failed", message: String(e.message).slice(0, 120) })
+  }
 })
 app.get("/api/v1/admin/deals/:dealId/tiers", async (request, reply) => {
   await requireAuthenticated(request, "admin")
@@ -1828,6 +1838,7 @@ function isUuid(value) {
 
 const port = Number(process.env.PORT ?? 3000)
 await app.listen({ host: "0.0.0.0", port })
+startTelegramScheduler(pool, app.log)
 const notificationsStop = startNotificationDispatcher(pool, app.log, { getWebhookConfig: activeN8nWebhookConfig })
 const reservationTimer = setInterval(() => {
   void repository.expirePendingReservations().catch((error) => app.log.error({ error }, "Reservation expiry sweep failed"))
