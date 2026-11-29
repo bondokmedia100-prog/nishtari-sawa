@@ -1558,7 +1558,7 @@ export class DealRepository {
   async join({ dealId, buyerId, quantity, requestKey, paymentMethod, fulfillmentMethod, shippingAddress, couponCode = null, loyaltyPointsToUse = 0, appSettings = {} }) {
     if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 1_000_000) throw httpError(400, "invalid_quantity")
     if (!/^[A-Za-z0-9_-]{16,128}$/.test(requestKey ?? "")) throw httpError(400, "invalid_idempotency_key")
-    if (!['vodafone_cash', 'instapay'].includes(paymentMethod)) throw httpError(400, "invalid_payment_method")
+    if (!/^[a-z0-9_]{2,40}$/.test(String(paymentMethod ?? ''))) throw httpError(400, "invalid_payment_method")
     if (!['merchant_shipping', 'self_pickup'].includes(fulfillmentMethod)) throw httpError(400, "invalid_fulfillment_method")
     if (fulfillmentMethod === "merchant_shipping" && (typeof shippingAddress !== "string" || shippingAddress.trim().length < 8 || shippingAddress.trim().length > 500)) {
       throw httpError(400, "invalid_shipping_address")

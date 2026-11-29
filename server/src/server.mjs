@@ -49,13 +49,44 @@ async function requirePaymentNumber(reply) {
   reply.code(409).send({ error: "payment_number_not_set" })
   return true
 }
+const SITE_DEFAULTS = {
+  joinTerms: "عند الانضمام تحجز الكمية اللي اخترتها بالسعر المعروض. التحويل لازم يتم بنفس المبلغ بالظبط ويتم رفع صورة الإيصال خلال مدة الحجز. الصفقة بتتنفذ لما الكمية المطلوبة تكتمل. الاستلام بيكون من نقطة التسليم المكتوبة أو بالتوصيل لو متاح، وهتحتاج كود الاستلام اللي بيظهر في طلباتي.",
+  cancellationPolicy: "تقدر تلغي طلبك قبل الدفع. لو الصفقة ماكتملتش في مدتها فلوسك بترجع لك. بعد الدفع والاكتمال مش بنستقبل إلغاء إلا بالتواصل مع الدعم.",
+  pickupMethods: [{ id: "self_pickup", label: "استلام من نقطة التسليم", details: "", enabled: true }],
+  delivery: { enabled: true, note: "" },
+  paymentMethods: [
+    { id: "vodafone_cash", label: "فودافون كاش", number: "", note: "", enabled: true },
+    { id: "instapay", label: "إنستا باي", number: "", note: "", enabled: true },
+  ],
+}
+async function siteOptions() {
+  const { rows } = await pool.query("SELECT key, value FROM site_options")
+  const o = { ...SITE_DEFAULTS }
+  for (const r of rows) if (r.key in SITE_DEFAULTS) o[r.key] = r.value
+  return o
+}
+const txt = (v, max) => String(v ?? "").trim().slice(0, max)
+function cleanSiteOptions(b = {}) {
+  const out = {}
+  if ("joinTerms" in b) out.joinTerms = txt(b.joinTerms, 4000)
+  if ("cancellationPolicy" in b) out.cancellationPolicy = txt(b.cancellationPolicy, 4000)
+  if ("pickupMethods" in b) {
+    if (!Array.isArray(b.pickupMethods) || b.pickupMethods.length > 12) throw Object.assign(new Error("invalid_pickup_methods"), { statusCode: 400 })
+    out.pickupMethods = b.pickupMethods.map((m, i) => ({ id: /^[a-z0-9_]{2,40}$/.test(m?.id ?? "") ? m.id : `pickup_${i + 1}`, label: txt(m?.label, 80), details: txt(m?.details, 400), enabled: m?.enabled !== false })).filter((m) => m.label)
+  }
+  if ("delivery" in b) out.delivery = { enabled: b.delivery?.enabled !== false, note: txt(b.delivery?.note, 400) }
+  if ("paymentMethods" in b) {
+    if (!Array.isArray(b.paymentMethods) || b.paymentMethods.length > 12) throw Object.assign(new Error("invalid_payment_methods"), { statusCode: 400 })
+    const seen = new Set()
+    out.paymentMethods = b.paymentMethods.map((m) => ({ id: txt(m?.id, 40), label: txt(m?.label, 60), number: txt(m?.number, 20).replace(/[\s-]/g, ""), note: txt(m?.note, 300), enabled: m?.enabled !== false }))
+      .filter((m) => /^[a-z0-9_]{2,40}$/.test(m.id) && m.label && !seen.has(m.id) && seen.add(m.id) && (m.number === "" || /^[0-9+]{8,16}$/.test(m.number)))
+  }
+  return out
+}
 async function manualPaymentMethodsNow() {
-  const accountNumber = await currentManualPaymentPhone()
-  if (!accountNumber) return []
-  return [
-    { id: "vodafone_cash", name: "فودافون كاش", label: "فودافون كاش", accountNumber },
-    { id: "instapay", name: "إنستا باي", label: "إنستا باي", accountNumber },
-  ]
+  const manual = await currentManualPaymentPhone()
+  const opts = await siteOptions()
+  return opts.paymentMethods.filter((m) => m.enabled).map((m) => ({ id: m.id, name: m.label, label: m.label, note: m.note, accountNumber: m.number || manual })).filter((m) => m.accountNumber)
 }
 
 if (!jwtSecret || jwtSecret.length < 32) throw new Error("JWT_SECRET must contain at least 32 characters")
@@ -143,6 +174,7 @@ app.get("/api/v1/config", async (_request, reply) => {
     programProfile: await repository.programProfile(),
     extra: await (async () => { const e = await repository.programExtra(); return { supportPhone: e.supportPhone, supportHours: e.supportHours, referralDiscountPercent: e.referralDiscountPercent } })(),
     verification: { required: waConfigured() },
+    site: await (async () => { const o = await siteOptions(); return { joinTerms: o.joinTerms, cancellationPolicy: o.cancellationPolicy, pickupMethods: o.pickupMethods.filter((m) => m.enabled), delivery: o.delivery } })(),
     payment: await (async () => { const methods = await manualPaymentMethodsNow(); return { configured: methods.length > 0, methods } })(),
   })
 })
@@ -1032,6 +1064,20 @@ app.patch("/api/v1/admin/payment-settings", async (request, reply) => {
   return reply.send({ manualPhone: phone })
 })
 
+app.get("/api/v1/admin/site-options", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  return reply.send({ options: await siteOptions() })
+})
+
+app.patch("/api/v1/admin/site-options", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  const clean = cleanSiteOptions(request.body ?? {})
+  for (const [k, v] of Object.entries(clean)) {
+    await pool.query("INSERT INTO site_options (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()", [k, JSON.stringify(v)])
+  }
+  return reply.send({ options: await siteOptions() })
+})
+
 app.get("/api/v1/admin/program-extra", async (request, reply) => {
   await requireAuthenticated(request, "admin")
   return reply.send({ extra: await repository.programExtra() })
@@ -1235,6 +1281,12 @@ app.post("/api/v1/deals/:dealId/memberships", async (request, reply) => {
     return reply.code(400).send({ error: "idempotency_key_required" })
   }
   const body = request.body ?? {}
+  {
+    const so = await siteOptions()
+    if (!so.paymentMethods.some((m) => m.enabled && m.id === body.paymentMethod)) return reply.code(400).send({ error: "payment_method_disabled" })
+    if ((body.fulfillmentMethod ?? "self_pickup") === "merchant_shipping" && !so.delivery.enabled) return reply.code(400).send({ error: "delivery_disabled" })
+    if ((body.fulfillmentMethod ?? "self_pickup") === "self_pickup" && !so.pickupMethods.some((m) => m.enabled)) return reply.code(400).send({ error: "pickup_disabled" })
+  }
   const result = await repository.join({
     dealId: request.params.dealId,
     buyerId: identity.sub,
