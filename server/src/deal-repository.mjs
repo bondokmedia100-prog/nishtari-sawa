@@ -1852,7 +1852,7 @@ export class DealRepository {
     return rows[0] ? { bytes: rows[0].receipt_data, mimeType: rows[0].receipt_mime_type } : null
   }
 
-  async reviewManualPayment({ membershipId, adminId, action, note = null }) {
+  async reviewManualPayment({ membershipId, adminId, action, note = null, auto = false }) {
     const client = await this.pool.connect()
     try {
       await client.query("BEGIN")
@@ -1866,7 +1866,7 @@ export class DealRepository {
       )
       const order = rows[0]
       if (!order) throw httpError(404, "payment_not_found")
-      if (order.payment_status !== "submitted" || order.membership_status !== "pending_payment" || !order.receipt_data) {
+      if (auto ? (!["awaiting_transfer", "submitted"].includes(order.payment_status) || order.membership_status !== "pending_payment") : (order.payment_status !== "submitted" || order.membership_status !== "pending_payment" || !order.receipt_data)) {
         throw httpError(409, "payment_not_pending_review")
       }
       if (new Date(order.reservation_expires_at) <= new Date()) throw httpError(409, "payment_review_window_expired")

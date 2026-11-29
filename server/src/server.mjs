@@ -1,7 +1,7 @@
 import Fastify from "fastify"
 import pg from "pg"
 import { readFileSync } from "node:fs"
-import { randomBytes, randomInt, timingSafeEqual } from "node:crypto"
+import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto"
 import { hashPassword, issueToken, publicUser, requireRole, verifyPassword, verifyToken } from "./auth.mjs"
 import { DealRepository } from "./deal-repository.mjs"
 import { runMigrations } from "./migrate.mjs"
@@ -591,6 +591,94 @@ function wheelPublic(c) {
   return { enabled: c.enabled && c.prizes.length > 1, title: c.title, validityHours: c.validityHours, maxDiscountEgp: c.maxDiscountEgp,
     prizes: c.prizes.map((p) => ({ label: p.label, percent: p.percent, oddsPercent: Math.round(p.weight / total * 1000) / 10 })) }
 }
+const SMS_AR = "٠١٢٣٤٥٦٧٨٩"
+function parseSmsAmount(text) {
+  const t = String(text ?? "").replace(/[٠-٩]/g, (d) => String(SMS_AR.indexOf(d))).replace(/٫/g, ".").replace(/٬/g, ",")
+  if (!/(استلم|استقبل|received|وصلك|حول(ت)? لك|تحويل)/i.test(t)) return null
+  if (/(تم (خصم|سحب)|sent to|paid to|دفع(ت)? لـ)/i.test(t) && !/(استلم|received|وصلك)/i.test(t)) return null
+  const m = t.match(/([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\s*(?:جنيه|ج\.م|EGP|LE|L\.E)/i) || t.match(/(?:جنيه|EGP|LE)\s*([0-9]+(?:\.[0-9]{1,2})?)/i)
+  if (!m) return null
+  const v = Math.round(Number(m[1].replace(/,/g, "")) * 100)
+  return v > 0 ? v : null
+}
+async function smsSettings() {
+  const { rows } = await pool.query("SELECT enabled, secret, sender_filter, window_minutes FROM sms_settings WHERE singleton = true")
+  return rows[0]
+}
+async function smsMatchAndApprove(amountMinor, windowMin) {
+  const { rows } = await pool.query(
+    `SELECT p.membership_id FROM payments p JOIN deal_memberships m ON m.id = p.membership_id
+     WHERE p.amount_minor = $1 AND p.payment_method = 'vodafone_cash' AND p.status IN ('awaiting_transfer','submitted')
+       AND m.status = 'pending_payment' AND (m.reservation_expires_at IS NULL OR m.reservation_expires_at > now())
+       AND p.sms_claimed_at IS NOT NULL AND p.sms_claimed_at > now() - make_interval(mins => $2)`, [amountMinor, windowMin])
+  if (rows.length === 0) return { status: "unmatched" }
+  if (rows.length > 1) return { status: "ambiguous" }
+  try { await repository.reviewManualPayment({ membershipId: rows[0].membership_id, adminId: null, action: "approve", auto: true }) } catch { return { status: "error" } }
+  return { status: "matched", membershipId: rows[0].membership_id }
+}
+app.post("/api/v1/sms/webhook", async (request, reply) => {
+  const st = await smsSettings()
+  const key = String(request.headers["x-webhook-key"] ?? request.query?.key ?? "")
+  if (!st.secret || key.length !== st.secret.length || !timingSafeEqual(Buffer.from(key), Buffer.from(st.secret))) return reply.code(401).send({ error: "unauthorized" })
+  if (!st.enabled) return reply.code(403).send({ error: "sms_confirm_disabled" })
+  const b = request.body ?? {}
+  const body = String(b.body ?? b.text ?? b.message ?? "").slice(0, 1000)
+  const sender = String(b.from ?? b.sender ?? "").slice(0, 60)
+  const smsId = String(b.id ?? b.sms_id ?? "").slice(0, 80) || null
+  if (!body) return reply.code(400).send({ error: "empty_sms" })
+  const dedupe = smsId ?? ("h:" + createHash("sha256").update(sender + "|" + body + "|" + String(b.ts ?? "")).digest("hex"))
+  const filter = (st.sender_filter ?? "").trim().toLowerCase()
+  const amount = parseSmsAmount(body)
+  let status = "ignored", membershipId = null
+  if (filter && !sender.toLowerCase().includes(filter)) status = "ignored_sender"
+  else if (amount) { const r = await smsMatchAndApprove(amount, st.window_minutes); status = r.status; membershipId = r.membershipId ?? null }
+  const ins = await pool.query("INSERT INTO sms_log (sms_id, sender, body, amount_minor, status, membership_id) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (sms_id) DO NOTHING RETURNING id", [dedupe, sender, body, amount, status, membershipId])
+  if (!ins.rowCount) return reply.send({ ok: true, duplicate: true })
+  return reply.send({ ok: true, status })
+})
+app.post("/api/v1/me/memberships/:membershipId/sms-claim", async (request, reply) => {
+  const identity = await requireAuthenticated(request, "buyer")
+  if (!isUuid(request.params.membershipId)) return reply.code(400).send({ error: "invalid_order_id" })
+  const st = await smsSettings()
+  if (!st.enabled) return reply.code(403).send({ error: "sms_confirm_disabled" })
+  const { rows } = await pool.query(
+    `UPDATE payments p SET sms_claimed_at = now() FROM deal_memberships m
+     WHERE m.id = p.membership_id AND m.id = $1 AND m.buyer_id = $2 AND m.status = 'pending_payment'
+       AND p.payment_method = 'vodafone_cash' AND p.status IN ('awaiting_transfer','submitted') RETURNING p.amount_minor`, [request.params.membershipId, identity.sub])
+  if (!rows.length) return reply.code(409).send({ error: "claim_not_available" })
+  const amount = Number(rows[0].amount_minor)
+  const { rows: logs } = await pool.query("SELECT id FROM sms_log WHERE status IN ('unmatched','ambiguous') AND amount_minor = $1 AND created_at > now() - make_interval(mins => $2)", [amount, st.window_minutes])
+  if (logs.length === 1) {
+    const r = await smsMatchAndApprove(amount, st.window_minutes)
+    if (r.status === "matched") await pool.query("UPDATE sms_log SET status = 'matched', membership_id = $2 WHERE id = $1", [logs[0].id, r.membershipId])
+  }
+  return reply.send({ claimed: true })
+})
+app.get("/api/v1/me/memberships/:membershipId/payment-status", async (request, reply) => {
+  const identity = await requireAuthenticated(request, "buyer")
+  if (!isUuid(request.params.membershipId)) return reply.code(400).send({ error: "invalid_order_id" })
+  const { rows } = await pool.query("SELECT p.status FROM payments p JOIN deal_memberships m ON m.id = p.membership_id WHERE m.id = $1 AND m.buyer_id = $2", [request.params.membershipId, identity.sub])
+  if (!rows.length) return reply.code(404).send({ error: "order_not_found" })
+  return reply.send({ paymentStatus: rows[0].status })
+})
+app.get("/api/v1/sms/enabled", async (request, reply) => reply.send({ enabled: (await smsSettings()).enabled }))
+app.get("/api/v1/admin/sms", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  const st = await smsSettings()
+  const { rows } = await pool.query("SELECT sender, left(body, 160) AS body, amount_minor, status, membership_id, created_at FROM sms_log ORDER BY created_at DESC LIMIT 40")
+  return reply.send({ enabled: st.enabled, hasSecret: !!st.secret, secret: st.secret, senderFilter: st.sender_filter, windowMinutes: st.window_minutes, log: rows })
+})
+app.patch("/api/v1/admin/sms", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  const b = request.body ?? {}
+  let secret = (await smsSettings()).secret
+  if (b.rotateSecret === true || !secret) secret = randomBytes(24).toString("hex")
+  if (b.enabled === true && !secret) return reply.code(400).send({ error: "no_secret" })
+  await pool.query("UPDATE sms_settings SET enabled = $1, secret = $2, sender_filter = $3, window_minutes = $4 WHERE singleton = true",
+    [b.enabled === true, secret, String(b.senderFilter ?? "vodafone").trim().slice(0, 60), Math.max(5, Math.min(240, Math.floor(Number(b.windowMinutes) || 30)))])
+  return reply.send({ ok: true })
+})
+
 app.get("/api/v1/wheel", async (request, reply) => reply.send(wheelPublic(await wheelConfig())))
 app.post("/api/v1/wheel/spin", async (request, reply) => {
   const cfgW = await wheelConfig()

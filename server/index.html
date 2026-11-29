@@ -327,14 +327,20 @@ async function rOrders(){
   document.querySelectorAll("[data-rc]").forEach(b=>b.onclick=()=>receiptModal(b.dataset.rc));
   document.querySelectorAll("[data-rv]").forEach(b=>b.onclick=()=>reviewModal(b.dataset.rv));
 }
-function payModal(jr,num,method){
+async function payModal(jr,num,method){
+  const smsOn=method==="vodafone_cash"&&(await api("/api/v1/sms/enabled").catch(()=>({}))).enabled;
   const amt=(Number(jr.amountMinor)||0)/100;const exp=jr.reservationExpiresAt?new Date(jr.reservationExpiresAt).toLocaleTimeString("ar-EG",{hour:"2-digit",minute:"2-digit"}):"";
   modal(`<h2 style="margin-top:0">تم حجز مكانك، كمّل الدفع</h2>
   <ol style="padding-inline-start:20px;line-height:1.9"><li>حوّل <b>${egp(amt)}</b> بالظبط عبر ${esc(pmLabel(method))} على الرقم <b dir="ltr">${esc(num)}</b> <button type="button" class="btn alt sm" id="cpn">نسخ الرقم</button></li><li>صوّر شاشة التحويل (الإيصال)</li><li>ارفعها هنا بالأسفل</li></ol>
   ${exp?`<p class="muted">المكان محجوز لك لحد ${exp}.</p>`:""}
-  <form id="rf"><label>صورة الإيصال</label><input type="file" name="f" accept="image/*" required><label>رقم العملية (اختياري)</label><input name="r"><div class="err" id="re"></div><div class="row"><button class="btn">إرسال الإيصال</button><button type="button" class="btn alt" id="later">هرفعه بعدين من طلباتي</button></div></form>`);
+  ${smsOn?`<div class="panel"><b>حوّلت المبلغ؟</b> اضغط وهنتأكد تلقائيًا في ثواني.<div class="row" style="margin-top:6px"><button type="button" class="btn" id="paid">تم الدفع</button><span id="pst" class="muted"></span></div></div>`:""}
+  <form id="rf"><label>أو ارفع صورة الإيصال</label><input type="file" name="f" accept="image/*" ${smsOn?"":"required"}><label>رقم العملية (اختياري)</label><input name="r"><div class="err" id="re"></div><div class="row"><button class="btn">إرسال الإيصال</button><button type="button" class="btn alt" id="later">هرفعه بعدين من طلباتي</button></div></form>`);
   $("#cpn").onclick=()=>{navigator.clipboard?.writeText(num);toast("تم نسخ الرقم")};
   $("#later").onclick=()=>{closeModal();go("orders")};
+  if($("#paid"))$("#paid").onclick=async()=>{const b=$("#paid");b.disabled=true;try{await api(`/api/v1/me/memberships/${jr.membershipId}/sms-claim`,{method:"POST",body:{}})}catch(er){b.disabled=false;return toast("تعذر التأكيد الآن، ارفع الإيصال")}
+    let n=0;const iv=setInterval(async()=>{n++;$("#pst").textContent=`بنتأكد من التحويل... ${n} ث`;let r;try{r=await api(`/api/v1/me/memberships/${jr.membershipId}/payment-status`)}catch{}
+      if(r&&r.paymentStatus==="paid"){clearInterval(iv);closeModal();toast("تم تأكيد الدفع");go("orders")}
+      else if(n>=45){clearInterval(iv);$("#pst").textContent="لسه مش واصلنا تأكيد تلقائي. ارفع صورة الإيصال وهنراجعها يدويًا.";b.disabled=false;const f=$("#rf").f;if(f)f.required=true}},1000)};
   $("#rf").onsubmit=async e=>{e.preventDefault();try{const url=await shrink(e.target.f.files[0]);
     await api(`/api/v1/me/memberships/${jr.membershipId}/payment-receipt`,{method:"POST",body:{receiptDataUrl:url,transferReference:e.target.r.value.trim()||null}});
     closeModal();toast("وصل الإيصال. هنراجعه ونأكد لك");go("orders")}catch(er){$("#re").textContent=errText(er)}};
@@ -487,6 +493,7 @@ async function rASettings(){
   <div style="margin-top:8px"><button class="btn">حفظ</button> <span class="muted">لو الرقم فاضي بيستخدم رقم التحويل الأساسي.</span></div></form></div>
   <div class="panel" id="slp"></div>
   <div class="panel" id="whp"></div>
+  <div class="panel" id="smp"></div>
   <div class="panel" id="seedp"></div>
   <div class="panel"><h2 style="margin-top:0">مفاتيح التشغيل</h2>${list.filter(s=>SKEY[s.setting_key]).map(s=>`<label style="color:var(--ink)"><input type="checkbox" data-k="${esc(s.setting_key)}" ${s.enabled?"checked":""} style="width:auto"> ${esc(SKEY[s.setting_key])}</label>`).join("")}</div>`;
   api("/api/v1/admin/seed").then(sd=>{if(!(sd.demo_sellers||sd.tester_accounts))return;$("#seedp").innerHTML=`<h2 style="margin-top:0">البيانات الأولية</h2><p class="muted">${sd.demo_sellers} تاجر و${sd.deals} عرض و${sd.tester_accounts} حساب تجربة. الحذف نهائي ولا يمس أي بيانات حقيقية.</p><button class="btn alt" id="wipe">حذف البيانات الأولية</button>`;$("#wipe").onclick=wrap(async()=>{if(!confirm("حذف كل التجار والعروض والحسابات الأولية نهائيًا؟"))return;const r=await api("/api/v1/admin/seed",{method:"DELETE",body:{}});toast("تم الحذف ("+r.removedUsers+" حساب)");render()})}).catch(()=>{});
@@ -495,6 +502,14 @@ async function rASettings(){
   api("/api/v1/admin/site-options").then(({options:o})=>{const f=$("#sof");if(!f)return;f.jt.value=o.joinTerms;f.cp.value=o.cancellationPolicy;f.pk.value=o.pickupMethods.filter(m=>m.enabled).map(m=>m.label+" | "+(m.details||"")).join("\n");f.de.checked=o.delivery.enabled;f.dn.value=o.delivery.note||"";f.pm.value=o.paymentMethods.map(m=>[m.id,m.label,m.number||"",m.note||"",m.enabled?"on":"off"].join(" | ")).join("\n");
     f.onsubmit=wrap(async e=>{e.preventDefault();const L=t=>t.split("\n").map(x=>x.split("|").map(y=>y.trim())).filter(a=>a[0]);
       await api("/api/v1/admin/site-options",{method:"PATCH",body:{joinTerms:f.jt.value,cancellationPolicy:f.cp.value,pickupMethods:L(f.pk.value).map((a,i)=>({id:"pickup_"+(i+1),label:a[0],details:a[1]||"",enabled:true})),delivery:{enabled:f.de.checked,note:f.dn.value},paymentMethods:L(f.pm.value).map(a=>({id:a[0],label:a[1]||a[0],number:a[2]||"",note:a[3]||"",enabled:(a[4]||"on")!=="off"}))}});cfg=await api("/api/v1/config");toast("تم الحفظ")})}).catch(()=>{});
+  api("/api/v1/admin/sms").then(c=>{const box=$("#smp");if(!box)return;
+    box.innerHTML=`<h2 style="margin-top:0">📲 تأكيد فودافون كاش التلقائي</h2><form id="smf"><label class="row" style="gap:8px"><input type="checkbox" name="en" style="width:auto"> مفعّل</label><label>اسم المرسل يحتوي على</label><input name="sf" maxlength="60"><label>مهلة المطابقة (دقائق)</label><input name="wm" type="number" min="5" max="240"><div style="margin-top:8px"><button class="btn">حفظ</button> <button type="button" class="btn alt" id="rot">تغيير المفتاح السري</button></div></form>
+    <p class="muted">رابط الاستقبال (ضعه في تطبيق تحويل الرسائل على الموبايل الثانوي):</p><div dir="ltr" style="word-break:break-all;font-size:12px;background:#f4f4f4;padding:6px">${location.origin}/api/v1/sms/webhook?key=${esc(c.secret||"(احفظ أولًا)")}</div>
+    <p class="muted">المطابقة تتم بالمبلغ بالظبط + ضغط المشتري على "تم الدفع" خلال المهلة. أي حالة غامضة أو غير مطابقة تبقى للمراجعة اليدوية.</p>
+    ${c.log.length?`<table><tr><th>الوقت</th><th>المرسل</th><th>المبلغ</th><th>الحالة</th></tr>${c.log.map(r=>`<tr><td>${new Date(r.created_at).toLocaleTimeString("ar-EG")}</td><td dir="ltr">${esc(r.sender)}</td><td>${r.amount_minor?egp(r.amount_minor/100):"-"}</td><td>${esc(({matched:"تم التأكيد",unmatched:"غير مطابق",ambiguous:"غامض - مراجعة يدوية",ignored:"تم تجاهله",ignored_sender:"مرسل مختلف",error:"خطأ"})[r.status]||r.status)}</td></tr>`).join("")}</table>`:""}`;
+    const f=$("#smf");f.en.checked=c.enabled;f.sf.value=c.senderFilter;f.wm.value=c.windowMinutes;
+    const save=rot=>wrap(async()=>{await api("/api/v1/admin/sms",{method:"PATCH",body:{enabled:f.en.checked,senderFilter:f.sf.value,windowMinutes:Number(f.wm.value),rotateSecret:rot}});toast("تم الحفظ");render()});
+    f.onsubmit=e=>{e.preventDefault();save(false)()};$("#rot").onclick=save(true)});
   api("/api/v1/admin/wheel").then(({config:c,stats:st,recent})=>{const box=$("#whp");if(!box)return;
     box.innerHTML=`<h2 style="margin-top:0">🎡 عجلة الحظ</h2><form id="whf2"><label class="row" style="gap:8px"><input type="checkbox" name="en" style="width:auto"> مفعّلة للزوار</label><label>العنوان</label><input name="t" maxlength="40"><label>الجوائز (سطر لكل جائزة: الاسم | نسبة الخصم % (0 = لا شيء) | الوزن/الاحتمال)</label><textarea name="pz" rows="5"></textarea><div class="row"><label>أقصى خصم (جنيه)</label><input name="mx" type="number" min="1" style="width:90px"><label>صلاحية الكود (ساعات)</label><input name="vh" type="number" min="1" style="width:90px"></div><div style="margin-top:8px"><button class="btn">حفظ</button> <span class="muted">${st.spins} لفة، ${st.wins} فوز. الخصم تتحمله المنصة، والكود يُستخدم مرة واحدة. لازم مفتاح الكوبونات يكون شغال.</span></div></form>${recent.length?`<table style="margin-top:8px"><tr><th>الجائزة</th><th>الكود</th><th>المستخدم</th></tr>${recent.map(r=>`<tr><td>${esc(r.prize_label)}</td><td dir="ltr">${esc(r.coupon_code||"-")}</td><td>${esc(r.who)}</td></tr>`).join("")}</table>`:""}`;
     const f=$("#whf2");f.en.checked=c.enabled;f.t.value=c.title;f.pz.value=c.prizes.map(p=>`${p.label} | ${p.percent} | ${p.weight}`).join("\n");f.mx.value=c.maxDiscountEgp;f.vh.value=c.validityHours;
