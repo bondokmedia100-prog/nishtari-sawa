@@ -1,5 +1,5 @@
 import { sendReport, startTelegramScheduler } from "./telegram.mjs"
-import { applyTiers, codFailedCount, flag } from "./features.mjs"
+import { sellerEarnings, applyTiers, codFailedCount, flag } from "./features.mjs"
 import Fastify from "fastify"
 import pg from "pg"
 import { readFileSync } from "node:fs"
@@ -819,6 +819,53 @@ app.post("/api/v1/admin/telegram/test", async (request, reply) => {
   } catch (e) {
     return reply.code(400).send({ error: "telegram_failed", message: String(e.message).slice(0, 120) })
   }
+})
+app.get("/api/v1/seller/earnings", async (request, reply) => {
+  const identity = requireRole(authenticated(request), "supplier")
+  return reply.send(await sellerEarnings(pool, identity.sub))
+})
+app.post("/api/v1/seller/payouts", async (request, reply) => {
+  const identity = requireRole(authenticated(request), "supplier")
+  const f = await flag(pool, "seller_payouts")
+  if (!f.enabled) return reply.code(403).send({ error: "payouts_disabled" })
+  const b = request.body ?? {}
+  const amount = Math.round(Number(b.amountEgp) * 100)
+  const method = ["vodafone_cash", "instapay", "bank"].includes(b.method) ? b.method : null
+  const account = String(b.account ?? "").trim().slice(0, 80)
+  if (!method || account.length < 6) return reply.code(400).send({ error: "invalid_payout_details" })
+  if (!Number.isFinite(amount) || amount < Number(f.config.minEgp ?? 100) * 100) return reply.code(400).send({ error: "below_minimum_payout" })
+  const client = await pool.connect()
+  try {
+    await client.query("BEGIN")
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [identity.sub])
+    const e = await sellerEarnings(client, identity.sub)
+    if (amount > Math.round(e.available * 100)) { await client.query("ROLLBACK"); return reply.code(409).send({ error: "insufficient_available_balance" }) }
+    const { rows } = await client.query("INSERT INTO seller_payout_requests (seller_user_id, amount_minor, method, account) VALUES ($1,$2,$3,$4) RETURNING id", [identity.sub, amount, method, account])
+    await client.query("COMMIT")
+    return reply.code(201).send({ id: rows[0].id })
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {})
+    throw e
+  } finally {
+    client.release()
+  }
+})
+app.get("/api/v1/admin/payouts", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  const { rows } = await pool.query(
+    `SELECT r.id, r.amount_minor, r.method, r.account, r.status, r.note, r.created_at, u.full_name, u.phone
+     FROM seller_payout_requests r JOIN users u ON u.id = r.seller_user_id ORDER BY (r.status = 'requested') DESC, r.created_at DESC LIMIT 100`)
+  return reply.send({ payouts: rows.map((r) => ({ id: r.id, amount: Number(r.amount_minor) / 100, method: r.method, account: r.account, status: r.status, note: r.note, createdAt: r.created_at, seller: r.full_name, phone: r.phone })) })
+})
+app.patch("/api/v1/admin/payouts/:id", async (request, reply) => {
+  await requireAuthenticated(request, "admin")
+  if (!isUuid(request.params.id)) return reply.code(400).send({ error: "invalid_id" })
+  const action = request.body?.action
+  if (!["paid", "reject"].includes(action)) return reply.code(400).send({ error: "invalid_action" })
+  const note = String(request.body?.note ?? "").slice(0, 300)
+  const { rowCount } = await pool.query("UPDATE seller_payout_requests SET status = $2, note = $3, reviewed_at = now() WHERE id = $1 AND status = 'requested'", [request.params.id, action === "paid" ? "paid" : "rejected", note])
+  if (!rowCount) return reply.code(404).send({ error: "payout_not_pending" })
+  return reply.send({ ok: true })
 })
 app.get("/api/v1/admin/deals/:dealId/tiers", async (request, reply) => {
   await requireAuthenticated(request, "admin")

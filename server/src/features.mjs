@@ -95,3 +95,28 @@ export async function grantTierBonus(db, buyerId, membershipId, earned) {
   await db.query("INSERT INTO loyalty_ledger (buyer_id, membership_id, entry_type, points, status, note) VALUES ($1, NULL, 'earned', $2, 'confirmed', $3)", [buyerId, bonus, note])
   return bonus
 }
+
+export async function sellerEarnings(db, sellerUserId) {
+  const f = await flag(db, "seller_payouts")
+  const feePct = Number(f.config.feePercent ?? 0)
+  const minEgp = Number(f.config.minEgp ?? 100)
+  const { rows } = await db.query(
+    `SELECT COALESCE(sum(m.quantity * m.unit_price_minor - COALESCE(c.credited_minor, 0)), 0)::bigint AS gross, count(*)::int AS orders
+     FROM deal_memberships m JOIN deals d ON d.id = m.deal_id JOIN supplier_profiles sp ON sp.id = d.supplier_id
+     JOIN payments p ON p.membership_id = m.id LEFT JOIN tier_credits c ON c.membership_id = m.id
+     WHERE sp.user_id = $1 AND m.fulfillment_status IN ('delivered','picked_up') AND p.status IN ('paid','cod_confirmed')`, [sellerUserId])
+  const gross = Number(rows[0].gross)
+  const fee = Math.round(gross * feePct / 100)
+  const { rows: pr } = await db.query(
+    `SELECT COALESCE(sum(amount_minor) FILTER (WHERE status = 'paid'), 0)::bigint AS paid,
+            COALESCE(sum(amount_minor) FILTER (WHERE status = 'requested'), 0)::bigint AS pending
+     FROM seller_payout_requests WHERE seller_user_id = $1`, [sellerUserId])
+  const net = gross - fee
+  const available = Math.max(0, net - Number(pr[0].paid) - Number(pr[0].pending))
+  const { rows: list } = await db.query("SELECT id, amount_minor, method, account, status, note, created_at FROM seller_payout_requests WHERE seller_user_id = $1 ORDER BY created_at DESC LIMIT 30", [sellerUserId])
+  return {
+    enabled: f.enabled, feePercent: feePct, minEgp, orders: rows[0].orders,
+    gross: gross / 100, fee: fee / 100, net: net / 100, paid: Number(pr[0].paid) / 100, pending: Number(pr[0].pending) / 100, available: available / 100,
+    requests: list.map((r) => ({ id: r.id, amount: Number(r.amount_minor) / 100, method: r.method, account: r.account, status: r.status, note: r.note, createdAt: r.created_at })),
+  }
+}
