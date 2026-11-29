@@ -343,7 +343,8 @@ const FUL={not_started:"بانتظار التجهيز",preparing:"قيد الت�
 async function rOrders(){
   const [{memberships}]=await Promise.all([api("/api/v1/me/memberships"),api("/api/v1/config").then(c=>cfg=c).catch(()=>0)]);
   const num=cfg.payment?.methods?.[0]?.accountNumber||"";
-  $("#app").innerHTML=`<h1>طلباتي</h1>${num?`<p class="sub">رقم التحويل: <b dir="ltr">${esc(num)}</b></p>`:`<p class="sub">تفاصيل التحويل غير متاحة حاليًا.</p>`}${memberships.map(m=>{
+  let tierBox="";if(await feat("loyalty_tiers")){try{const l=await api("/api/v1/me/loyalty"),t=l.tier;if(t)tierBox=`<div class="panel"><b>🏅 مستواك: ${esc(t.name||"مبتدئ")}</b>${t.bonusPercent?` · مكافأة ${t.bonusPercent}% على نقاطك`:""}<p class="muted" style="margin:.3em 0 0">رصيدك ${l.points} نقطة${t.next?` · فاضل ${t.next.remaining} نقطة للوصول لمستوى ${esc(t.next.name)}`:" · وصلت لأعلى مستوى"}</p></div>`}catch{}}
+  $("#app").innerHTML=`<h1>طلباتي</h1>${tierBox}${num?`<p class="sub">رقم التحويل: <b dir="ltr">${esc(num)}</b></p>`:`<p class="sub">تفاصيل التحويل غير متاحة حاليًا.</p>`}${memberships.map(m=>{
     const canPay=!!num&&m.status==="pending_payment"&&["awaiting_transfer","pending_payment","rejected",undefined,null].includes(m.paymentStatus);
     return `<div class="panel"><div class="row"><b>${esc(m.emoji)} ${esc(m.name)}</b><span class="sp"></span><span class="pill ${m.paymentStatus==="paid"?"good":m.paymentStatus==="rejected"?"bad":"warn"}">${esc(PAY[m.paymentStatus]||MS[m.status]||"قيد المعالجة")}</span></div>
     <div class="muted">${m.quantity} × ${egp(m.unitPrice)} = <b>${egp(m.total)}</b> · ${esc(m.sellerName||"")}</div>

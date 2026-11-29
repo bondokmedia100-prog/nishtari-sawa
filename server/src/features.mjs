@@ -71,3 +71,27 @@ export async function codFailedCount(db, buyerId) {
      WHERE m.buyer_id = $1 AND p.status = 'cod_failed' AND (u.cod_lock_reset_at IS NULL OR p.updated_at > u.cod_lock_reset_at)`, [buyerId])
   return rows[0].n
 }
+
+export async function loyaltyTier(db, buyerId) {
+  const f = await flag(db, "loyalty_tiers")
+  if (!f.enabled) return null
+  const tiers = [...(f.config.tiers ?? [])].sort((a, b) => a.minPoints - b.minPoints)
+  if (!tiers.length) return null
+  const { rows } = await db.query("SELECT COALESCE(sum(points),0)::int AS p FROM loyalty_ledger WHERE buyer_id = $1 AND entry_type = 'earned' AND status = 'confirmed'", [buyerId])
+  const lifetime = rows[0].p
+  const cur = [...tiers].reverse().find((t) => lifetime >= t.minPoints) ?? null
+  const next = tiers.find((t) => t.minPoints > lifetime) ?? null
+  return { lifetime, name: cur?.name ?? null, bonusPercent: cur?.bonusPercent ?? 0, next: next ? { name: next.name, minPoints: next.minPoints, remaining: next.minPoints - lifetime } : null }
+}
+
+export async function grantTierBonus(db, buyerId, membershipId, earned) {
+  const t = await loyaltyTier(db, buyerId)
+  if (!t || !(t.bonusPercent > 0)) return 0
+  const bonus = Math.floor(earned * t.bonusPercent / 100)
+  if (bonus <= 0) return 0
+  const note = `tier_bonus:${membershipId}`
+  const { rows } = await db.query("SELECT 1 FROM loyalty_ledger WHERE buyer_id = $1 AND note = $2", [buyerId, note])
+  if (rows.length) return 0
+  await db.query("INSERT INTO loyalty_ledger (buyer_id, membership_id, entry_type, points, status, note) VALUES ($1, NULL, 'earned', $2, 'confirmed', $3)", [buyerId, bonus, note])
+  return bonus
+}

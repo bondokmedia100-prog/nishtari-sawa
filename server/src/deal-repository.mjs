@@ -1,4 +1,4 @@
-import { codFailedCount, flag, settleTierCredits, tierPriceFor } from "./features.mjs"
+import { codFailedCount, flag, grantTierBonus, loyaltyTier, settleTierCredits, tierPriceFor } from "./features.mjs"
 import { createHash } from "node:crypto"
 import { enqueuePublishedDeal, enqueuePushNotification, notifyDealProgress, enqueueWhatsAppEvent } from "./notifications.mjs"
 import { decryptWebhookSecret } from "./integration-secrets.mjs"
@@ -993,6 +993,7 @@ export class DealRepository {
                ON CONFLICT (membership_id, entry_type) WHERE membership_id IS NOT NULL DO NOTHING`,
               [order.buyer_id, membershipId, earned],
             )
+            await grantTierBonus(client, order.buyer_id, membershipId, earned)
           }
         }
       }
@@ -1375,7 +1376,7 @@ export class DealRepository {
       ),
       this.programProfile(),
     ])
-    return { points: balance.rows[0].balance, profile }
+    return { points: balance.rows[0].balance, profile, tier: await loyaltyTier(this.pool, userId) }
   }
 
   async adminCoupons() {
