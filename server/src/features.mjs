@@ -53,7 +53,7 @@ export async function settleTierCredits(client, dealId) {
     const owed = Math.max(0, (Number(m.unit_price_minor) - final) * m.quantity)
     const delta = owed - Number(m.credited)
     if (delta <= 0) continue
-    const points = Math.floor(delta * per / 10000)
+    const points = Math.floor(delta * per / 100)
     await client.query(
       `INSERT INTO tier_credits (membership_id, credited_minor) VALUES ($1, $2)
        ON CONFLICT (membership_id) DO UPDATE SET credited_minor = tier_credits.credited_minor + EXCLUDED.credited_minor`, [m.id, delta])
