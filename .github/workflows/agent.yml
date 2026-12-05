@@ -28,6 +28,8 @@ jobs:
       - name: Agent works (no publishing credentials in this step)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GROQ_MODEL: openai/gpt-oss-120b
           TASK_PROMPT: ${{ github.event.client_payload.prompt }}
         run: |
           set -uo pipefail
