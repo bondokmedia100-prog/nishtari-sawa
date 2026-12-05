@@ -94,6 +94,15 @@ jobs:
             git config user.name "nishtari-agent"
             git config user.email "agent@users.noreply.github.com"
             git checkout -b "$BRANCH" 2>/dev/null || true
+            # run the project's own tests before anything is opened
+            TESTNOTE="مفيش اختبارات اتشغلت"
+            if [ -f server/package.json ]; then
+              if ( cd server && npm ci --no-audit --no-fund ) > /tmp/npmci.txt 2>&1; then :; else ( cd server && npm install --no-audit --no-fund ) >> /tmp/npmci.txt 2>&1 || true; fi
+              if ( cd server && npm test ) > /tmp/test.txt 2>&1; then TRC=0; else TRC=1; fi
+              if [ "$TRC" = "0" ]; then TESTNOTE="الاختبارات عدت"; else TESTNOTE="الاختبارات فشلت"; fi
+              tail -c 900 /tmp/test.txt > /tmp/testtail.txt 2>/dev/null || true
+            fi
+            echo "tests: $TESTNOTE"
             git add -A
             git -c core.hooksPath=/dev/null commit -q --no-verify -m "agent: ${TASK_ID}"
             git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
@@ -112,6 +121,14 @@ jobs:
                 echo '```'
                 cat /tmp/stat.txt
                 echo '```'
+                echo
+                echo
+                echo "**الاختبارات:** ${TESTNOTE}"
+                if [ -s /tmp/testtail.txt ]; then
+                  echo '```'
+                  cat /tmp/testtail.txt
+                  echo '```'
+                fi
                 echo
                 echo "دمج الـ PR ده بينشر الموقع الجديد. راجعه الأول."
               } > /tmp/prbody.md
@@ -144,6 +161,9 @@ jobs:
           fi
 
           # a written answer is the whole point of the reply, so send it in full
+          if [ "$STATUS" = "done" ] && [ "${TESTNOTE:-}" = "الاختبارات فشلت" ]; then
+            SUMMARY="${SUMMARY} (الاختبارات فشلت، متدمجش قبل ما تتصلح)"
+          fi
           if [ "$STATUS" = "nochange" ]; then SUMMARY="$ANSWER"; fi
 
           # say plainly which model answered, when it is not the usual one
