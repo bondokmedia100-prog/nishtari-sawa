@@ -36,12 +36,24 @@ jobs:
           set -uo pipefail
           printf '%s' "$TASK_PROMPT" > /tmp/prompt.txt
           set +e
-          gemini -m gemini-3.5-flash --skip-trust --yolo \
+          FALLBACK=0
+          MODEL="gemini-3.5-flash"
+          gemini -m "$MODEL" --skip-trust --yolo \
             -p "$(cat /tmp/prompt.txt)" > /tmp/out.txt 2> /tmp/err.txt
           RC=$?
+          # out of free quota on the main model: keep the bot alive on the lite model
+          if [ "$RC" != "0" ] && grep -qiE "429|quota|rate.limit" /tmp/err.txt /tmp/out.txt 2>/dev/null; then
+            echo "main model out of quota, falling back to lite"
+            MODEL="gemini-3.5-flash-lite"
+            gemini -m "$MODEL" --skip-trust --yolo \
+              -p "$(cat /tmp/prompt.txt)" > /tmp/out.txt 2> /tmp/err.txt
+            RC=$?
+            FALLBACK=1
+          fi
           set -e
-          echo "gemini exit: $RC"
+          echo "gemini exit: $RC model: $MODEL fallback: $FALLBACK"
           echo "$RC" > /tmp/rc.txt
+          echo "$FALLBACK" > /tmp/fallback.txt
           wc -c /tmp/out.txt /tmp/err.txt
           # a model failure is reported to the user, never a silent dead run
           exit 0
@@ -119,19 +131,25 @@ jobs:
 
           # the model itself failed: say so, with its own words
           RC="$(cat /tmp/rc.txt 2>/dev/null || echo 1)"
+          FB="$(cat /tmp/fallback.txt 2>/dev/null || echo 0)"
           if [ "$RC" != "0" ]; then
             STATUS=failed
             SUMMARY="الموديل وقف بمشكلة (كود ${RC}). $(printf '%s' "$ERR" | tail_chars 600)"
           fi
 
           # a raw provider stack trace is not something a person should receive
-          if printf '%s' "$SUMMARY" | grep -qiE "429|quota exceeded|exhausted your daily quota|rate-limit"; then
+          if [ "$RC" != "0" ] && printf '%s' "$ERR" | grep -qiE "429|quota exceeded|exhausted your daily quota|rate-limit"; then
             STATUS=failed
-            SUMMARY="خلصت الحصة المجانية للموديل النهارده، فمش قادر أشتغل دلوقتي. الحصة بتتجدد تاني الصبح، أو نربط مفتاح مدفوع ونشتغل على طول."
+            SUMMARY="خلصت الحصة المجانية للموديلين النهارده، فمش قادر أشتغل دلوقتي. الحصة بتتجدد الصبح، أو نربط مفتاح مدفوع ونشتغل على طول."
           fi
 
           # a written answer is the whole point of the reply, so send it in full
           if [ "$STATUS" = "nochange" ]; then SUMMARY="$ANSWER"; fi
+
+          # say plainly which model answered, when it is not the usual one
+          if [ "$FB" = "1" ] && [ "$RC" = "0" ]; then
+            SUMMARY="$(printf '%s\n\n%s' "رديت بالموديل الخفيف لأن حصة الموديل الأساسي خلصت النهارده، فالرد ممكن يبقى أبسط من المعتاد." "$SUMMARY")"
+          fi
 
           # log to the tracking issue so the relay can report back on Telegram
           gh label create agent-log --color FFD700 --description "agent request log" >/dev/null 2>&1 || true
