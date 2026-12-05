@@ -139,7 +139,9 @@ async function callWithRetry(contents) {
 // tool results hard. It is a rescue path, not the main one.
 const GROQ_KEY = process.env.GROQ_API_KEY || "";
 const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
-const GROQ_CLIP = 3500;
+const GROQ_CLIP = 1200;
+// two free models so one hitting its per-minute cap does not end the task
+const GROQ_MODELS = [GROQ_MODEL, "qwen/qwen3.8-27b"].filter((m, i, a) => a.indexOf(m) === i);
 
 // Gemini writes schema types in upper case; OpenAI-compatible APIs want lower case
 function lowerTypes(o) {
@@ -162,18 +164,19 @@ function groqTools() {
 async function runGroq() {
   if (!GROQ_KEY) return { ok: false, why: "no GROQ_API_KEY" };
   const messages = [
-    { role: "system", content: RULES + "\n\nانت شغال جوه المستودع. استخدم الأدوات. لما تخلص قول DONE واكتب ملخص سطرين بالعربي. متقراش ملفات كبيرة كلها، استخدم search تلاقي المكان، ولو الملف كبير اكتب الكود الجديد في ملف منفصل واربطه بتعديل صغير. متستخدمش أي أداة غير اللي في القايمة." },
+    { role: "system", content: RULES.slice(0, 1500) + "\n\nانت شغال جوه المستودع. استخدم الأدوات. لما تخلص قول DONE واكتب ملخص سطرين بالعربي. استخدم search تلاقي المكان، ولو الملف كبير اكتب الكود الجديد في ملف منفصل واربطه بتعديل صغير. متستخدمش أي أداة غير اللي في القايمة." },
     { role: "user", content: "الطلب:\n" + TASK },
   ];
   let finalText = "";
   let lastGroqErr = "";
+  let mi = 0;
   for (let step = 0; step < 10; step++) {
     let r = null, data = null;
-    for (let attempt = 0; attempt < 4; attempt++) {
+    for (let attempt = 0; attempt < 6; attempt++) {
       r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
         headers: { "content-type": "application/json", authorization: "Bearer " + GROQ_KEY },
-        body: JSON.stringify({ model: GROQ_MODEL, messages, tools: groqTools(), tool_choice: "auto", parallel_tool_calls: false, temperature: 0.2, max_completion_tokens: 3072 }),
+        body: JSON.stringify({ model: GROQ_MODELS[mi], messages, tools: groqTools(), tool_choice: "auto", parallel_tool_calls: false, reasoning_effort: "low", temperature: 0.2, max_completion_tokens: 3072 }),
       });
       data = await r.json().catch(() => null);
       if (r.ok) break;
@@ -181,13 +184,18 @@ async function runGroq() {
       // plus groq's tool_use_failed which is a bad generation and can pass next time
       const code = (data && data.error && data.error.code) || "";
       const retryable = r.status === 429 || r.status >= 500 || code === "tool_use_failed";
-      const wait = retryable ? 3000 * (attempt + 1) : 0;
+      // the free tier is 8000 tokens a minute, so a quota wait has to be long enough to free some
+      const wait = code === "tool_use_failed" ? 1500 : retryable ? 20000 : 0;
       console.log("groq " + r.status + (retryable ? ", waiting " + wait + "ms" : " no retry") + " " + JSON.stringify(data || {}).slice(0, 400));
-      if (!retryable) { lastGroqErr = "groq " + r.status + " " + (code || ""); break; }
+      if (!retryable) { lastGroqErr = "groq " + r.status + " " + (code || ""); data = null; break; }
       await sleep(wait);
       data = null;
     }
-    if (!data) { console.log("GROQ ERROR after retries"); return { ok: false, why: lastGroqErr || "groq failed" }; }
+    if (!data) {
+      if (mi < GROQ_MODELS.length - 1) { mi++; console.log("groq: " + GROQ_MODELS[mi] + " instead"); continue; }
+      console.log("GROQ ERROR after retries");
+      return { ok: false, why: lastGroqErr || "groq failed" };
+    }
     const msg = data.choices && data.choices[0] && data.choices[0].message;
     if (!msg) return { ok: false, why: "empty groq response" };
     if (msg.content) { finalText = msg.content; console.log("[groq " + step + "] " + msg.content.slice(0, 300)); }
