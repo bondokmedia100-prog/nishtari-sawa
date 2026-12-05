@@ -184,13 +184,13 @@ function groqTools() {
 async function runGroq() {
   if (!GROQ_KEY) return { ok: false, why: "no GROQ_API_KEY" };
   const messages = [
-    { role: "system", content: RULES.slice(0, 1500) + "\n\nانت شغال جوه المستودع. استخدم الأدوات. لما تخلص قول DONE واكتب ملخص سطرين بالعربي. استخدم search تلاقي المكان، ولو الملف كبير اكتب الكود الجديد في ملف منفصل واربطه بتعديل صغير. متستخدمش أي أداة غير اللي في القايمة." },
+    { role: "system", content: RULES.slice(0, 1500) + "\n\nانت شغال جوه المستودع. استخدم الأدوات. لما تخلص قول DONE واكتب ملخص سطرين بالعربي. استخدم search تلاقي المكان، ولو الملف كبير اكتب الكود الجديد في ملف منفصل واربطه بتعديل صغير. متستخدمش أي أداة غير اللي في القايمة. متقعدش تقرا كتير: بعد ٤ قراءات ابدأ اكتب. اكتب الكود وعدل الملفات قبل ما تخلص، ومتقولش خلصت غير لما تكون كتبت." },
     { role: "user", content: "الطلب:\n" + TASK },
   ];
   let finalText = "";
   let lastGroqErr = "";
   let mi = 0;
-  for (let step = 0; step < 10; step++) {
+  for (let step = 0; step < 22; step++) {
     let r = null, data = null;
     for (let attempt = 0; attempt < 6; attempt++) {
       r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
