@@ -129,10 +129,21 @@ const GROQ_KEY = process.env.GROQ_API_KEY || "";
 const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
 const GROQ_CLIP = 3500;
 
+// Gemini writes schema types in upper case; OpenAI-compatible APIs want lower case
+function lowerTypes(o) {
+  if (Array.isArray(o)) return o.map(lowerTypes);
+  if (o && typeof o === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(o)) out[k] = (k === "type" && typeof v === "string") ? v.toLowerCase() : lowerTypes(v);
+    return out;
+  }
+  return o;
+}
+
 function groqTools() {
   return tools[0].function_declarations.map((f) => ({
     type: "function",
-    function: { name: f.name, description: f.description, parameters: f.parameters },
+    function: { name: f.name, description: f.description, parameters: lowerTypes(f.parameters) },
   }));
 }
 
@@ -153,8 +164,11 @@ async function runGroq() {
       });
       data = await r.json().catch(() => null);
       if (r.ok) break;
-      const wait = 6000 * (attempt + 1);
-      console.log("groq " + r.status + ", waiting " + wait + "ms");
+      // a bad request never succeeds on retry; only quota and server errors do
+      const retryable = r.status === 429 || r.status >= 500;
+      const wait = retryable ? 6000 * (attempt + 1) : 0;
+      console.log("groq " + r.status + (retryable ? ", waiting " + wait + "ms" : " no retry") + " " + JSON.stringify(data || {}).slice(0, 400));
+      if (!retryable) break;
       await sleep(wait);
       data = null;
     }
