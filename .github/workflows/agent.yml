@@ -35,10 +35,16 @@ jobs:
         run: |
           set -uo pipefail
           printf '%s' "$TASK_PROMPT" > /tmp/prompt.txt
+          set +e
           gemini -m gemini-3.5-flash --skip-trust --yolo \
             -p "$(cat /tmp/prompt.txt)" > /tmp/out.txt 2> /tmp/err.txt
-          echo "gemini exit: $?"
+          RC=$?
+          set -e
+          echo "gemini exit: $RC"
+          echo "$RC" > /tmp/rc.txt
           wc -c /tmp/out.txt /tmp/err.txt
+          # a model failure is reported to the user, never a silent dead run
+          exit 0
 
       - name: Publish (token only in this step)
         env:
@@ -109,6 +115,13 @@ jobs:
               STATUS=failed
               SUMMARY="الدفع لـ GitHub فشل."
             fi
+          fi
+
+          # the model itself failed: say so, with its own words
+          RC="$(cat /tmp/rc.txt 2>/dev/null || echo 1)"
+          if [ "$RC" != "0" ]; then
+            STATUS=failed
+            SUMMARY="الموديل وقف بمشكلة (كود ${RC}). $(printf '%s' "$ERR" | tail_chars 600)"
           fi
 
           # a written answer is the whole point of the reply, so send it in full
