@@ -38,7 +38,8 @@ function listFiles() {
 const tools = [{
   function_declarations: [
     { name: "list_files", description: "List the files tracked in the repository.", parameters: { type: "OBJECT", properties: {} } },
-    { name: "read_file", description: "Read a file from the repository.", parameters: { type: "OBJECT", properties: { path: { type: "STRING" } }, required: ["path"] } },
+    { name: "read_file", description: "Read a file, or a line range of it. Use start and lines on big files.", parameters: { type: "OBJECT", properties: { path: { type: "STRING" }, start: { type: "INTEGER", description: "First line, 1 based" }, lines: { type: "INTEGER", description: "How many lines, max 200" } }, required: ["path"] } },
+    { name: "patch_file", description: "Replace one exact piece of text in a file. Use this for big files instead of rewriting them.", parameters: { type: "OBJECT", properties: { path: { type: "STRING" }, find: { type: "STRING", description: "Exact text that must appear once" }, replace: { type: "STRING", description: "Text to put in its place" } }, required: ["path", "find", "replace"] } },
     { name: "write_file", description: "Write the full new content of a file. Creates it if missing.", parameters: { type: "OBJECT", properties: { path: { type: "STRING" }, content: { type: "STRING" } }, required: ["path", "content"] } },
     { name: "delete_file", description: "Delete a file from the repository.", parameters: { type: "OBJECT", properties: { path: { type: "STRING" } }, required: ["path"] } },
     { name: "search", description: "Search the repo for a text string. Returns matching file:line lines. Use this instead of reading whole big files.", parameters: { type: "OBJECT", properties: { query: { type: "STRING" }, path: { type: "STRING", description: "Directory or file to search in, default the whole repo" } }, required: ["query"] } },
@@ -52,8 +53,27 @@ function runTool(name, args) {
     if (name === "read_file") {
       const full = safePath(args.path);
       if (!existsSync(full)) return { result: "missing: " + args.path };
-      if (statSync(full).size > 200000) return { result: "too big, read a smaller part" };
-      return { result: readFileSync(full, "utf8") };
+      const body = readFileSync(full, "utf8");
+      const lines = body.split("\n");
+      if (lines.length > 400) {
+        const start = Math.max(1, parseInt(args.start || 1, 10) || 1);
+        const want = Math.min(200, parseInt(args.lines || 80, 10) || 80);
+        const slice = lines.slice(start - 1, start - 1 + want);
+        return { result: "lines " + start + "-" + (start - 1 + slice.length) + " of " + lines.length + "\n" + slice.join("\n") };
+      }
+      return { result: body };
+    }
+    if (name === "patch_file") {
+      const full = safePath(args.path);
+      if (!existsSync(full)) return { result: "missing: " + args.path };
+      const find = String(args.find || "");
+      if (!find) return { result: "need the exact text to replace" };
+      const body = readFileSync(full, "utf8");
+      const hits = body.split(find).length - 1;
+      if (hits === 0) return { result: "not found: the text must match exactly" };
+      if (hits > 1) return { result: "found " + hits + " times, needs to be unique: give more context" };
+      writeFileSync(full, body.replace(find, String(args.replace || "")), "utf8");
+      return { result: "patched: " + args.path };
     }
     if (name === "write_file") {
       const full = safePath(args.path);
