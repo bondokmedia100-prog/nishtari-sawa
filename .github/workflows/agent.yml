@@ -60,7 +60,9 @@ jobs:
           tail_chars() { python3 -c 'import sys; print(sys.stdin.read()[-int(sys.argv[1]):])' "$1"; }
           one_line()   { python3 -c 'import sys; print(" ".join(sys.stdin.read().split())[:int(sys.argv[1])])' "$1"; }
 
-          RAW="$(tr -d '\r' < /tmp/out.txt 2>/dev/null)"
+          # only the agent's final message may reach the user, never its trace
+          FINAL="$(tr -d '\r' < /tmp/final.txt 2>/dev/null)"
+          RAW="${FINAL:-$(tr -d '\r' < /tmp/out.txt 2>/dev/null)}"
           ERR="$(tr -d '\r' < /tmp/err.txt 2>/dev/null)"
           [ -z "$RAW" ] && RAW="$ERR"
 

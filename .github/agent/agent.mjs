@@ -15,6 +15,11 @@ const MAX_STEPS = 16;
 if (!KEY) { console.error("no GEMINI_API_KEY"); process.exit(41); }
 if (!TASK) { console.error("no TASK_PROMPT"); process.exit(42); }
 
+
+function saveFinal(text) {
+  try { writeFileSync("/tmp/final.txt", String(text || "").trim(), "utf8"); } catch (e) { /* best effort */ }
+}
+
 const RULES = existsSync(join(ROOT, "GEMINI.md")) ? readFileSync(join(ROOT, "GEMINI.md"), "utf8") : "";
 
 function safePath(p) {
@@ -184,6 +189,7 @@ for (let step = 0; step < MAX_STEPS; step++) {
     const g = await runGroq();
     console.log("=== final ===");
     console.log(g.ok ? g.text : "failed: " + g.why);
+    saveFinal(g.ok ? g.text : "مقدرتش أكمل الطلب: " + g.why);
     process.exit(g.ok ? 0 : 1);
   }
   if (res.error) {
@@ -191,6 +197,7 @@ for (let step = 0; step < MAX_STEPS; step++) {
     const g = await runGroq();
     console.log("=== final ===");
     console.log(g.ok ? g.text : "failed: " + g.why);
+    saveFinal(g.ok ? g.text : "مقدرتش أكمل الطلب: " + g.why);
     process.exit(g.ok ? 0 : 1);
   }
   await sleep(2000);
@@ -214,3 +221,4 @@ for (let step = 0; step < MAX_STEPS; step++) {
 
 console.log("=== final ===");
 console.log(finalText || "(no final message)");
+saveFinal(finalText);
