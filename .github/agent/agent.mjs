@@ -41,6 +41,7 @@ const tools = [{
     { name: "read_file", description: "Read a file from the repository.", parameters: { type: "OBJECT", properties: { path: { type: "STRING" } }, required: ["path"] } },
     { name: "write_file", description: "Write the full new content of a file. Creates it if missing.", parameters: { type: "OBJECT", properties: { path: { type: "STRING" }, content: { type: "STRING" } }, required: ["path", "content"] } },
     { name: "delete_file", description: "Delete a file from the repository.", parameters: { type: "OBJECT", properties: { path: { type: "STRING" } }, required: ["path"] } },
+    { name: "search", description: "Search the repo for a text string. Returns matching file:line lines. Use this instead of reading whole big files.", parameters: { type: "OBJECT", properties: { query: { type: "STRING" }, path: { type: "STRING", description: "Directory or file to search in, default the whole repo" } }, required: ["query"] } },
     { name: "run_check", description: "Run a safe check command: either node --check on one file, or the project tests.", parameters: { type: "OBJECT", properties: { command: { type: "STRING", description: "One of: 'test', or 'check <path>'" } }, required: ["command"] } },
   ],
 }];
@@ -65,6 +66,17 @@ function runTool(name, args) {
       const full = safePath(args.path);
       if (existsSync(full)) unlinkSync(full);
       return { result: "deleted: " + args.path };
+    }
+    if (name === "search") {
+      const q = String(args.query || "");
+      if (!q) return { result: "need a query" };
+      const full = safePath(String(args.path || "."));
+      const quoted = "'" + q.replace(/'/g, "'\\''") + "'";
+      let out = "";
+      try {
+        out = execSync("grep -rnF --binary-files=without-match --exclude-dir=node_modules --exclude-dir=.git -e " + quoted + " -- . | head -60", { cwd: full, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+      } catch (e) { out = String(e.stdout || ""); }
+      return { result: out.trim() ? out.slice(0, 3000) : "no match for " + q };
     }
     if (name === "run_check") {
       const cmd = String(args.command || "");
@@ -150,29 +162,32 @@ function groqTools() {
 async function runGroq() {
   if (!GROQ_KEY) return { ok: false, why: "no GROQ_API_KEY" };
   const messages = [
-    { role: "system", content: RULES + "\n\nانت شغال جوه المستودع. استخدم الأدوات. لما تخلص قول DONE واكتب ملخص سطرين بالعربي. متقراش ملفات كبيرة كلها، خد اللي تحتاجه بس." },
+    { role: "system", content: RULES + "\n\nانت شغال جوه المستودع. استخدم الأدوات. لما تخلص قول DONE واكتب ملخص سطرين بالعربي. متقراش ملفات كبيرة كلها، استخدم search تلاقي المكان، ولو الملف كبير اكتب الكود الجديد في ملف منفصل واربطه بتعديل صغير. متستخدمش أي أداة غير اللي في القايمة." },
     { role: "user", content: "الطلب:\n" + TASK },
   ];
   let finalText = "";
+  let lastGroqErr = "";
   for (let step = 0; step < 10; step++) {
     let r = null, data = null;
     for (let attempt = 0; attempt < 4; attempt++) {
       r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
         headers: { "content-type": "application/json", authorization: "Bearer " + GROQ_KEY },
-        body: JSON.stringify({ model: GROQ_MODEL, messages, tools: groqTools(), tool_choice: "auto", temperature: 0.2, max_completion_tokens: 2048 }),
+        body: JSON.stringify({ model: GROQ_MODEL, messages, tools: groqTools(), tool_choice: "auto", parallel_tool_calls: false, temperature: 0.2, max_completion_tokens: 3072 }),
       });
       data = await r.json().catch(() => null);
       if (r.ok) break;
-      // a bad request never succeeds on retry; only quota and server errors do
-      const retryable = r.status === 429 || r.status >= 500;
-      const wait = retryable ? 6000 * (attempt + 1) : 0;
+      // a bad request never succeeds on retry; only quota and server errors do,
+      // plus groq's tool_use_failed which is a bad generation and can pass next time
+      const code = (data && data.error && data.error.code) || "";
+      const retryable = r.status === 429 || r.status >= 500 || code === "tool_use_failed";
+      const wait = retryable ? 3000 * (attempt + 1) : 0;
       console.log("groq " + r.status + (retryable ? ", waiting " + wait + "ms" : " no retry") + " " + JSON.stringify(data || {}).slice(0, 400));
-      if (!retryable) break;
+      if (!retryable) { lastGroqErr = "groq " + r.status + " " + (code || ""); break; }
       await sleep(wait);
       data = null;
     }
-    if (!data) { console.log("GROQ ERROR after retries"); return { ok: false, why: "groq failed" }; }
+    if (!data) { console.log("GROQ ERROR after retries"); return { ok: false, why: lastGroqErr || "groq failed" }; }
     const msg = data.choices && data.choices[0] && data.choices[0].message;
     if (!msg) return { ok: false, why: "empty groq response" };
     if (msg.content) { finalText = msg.content; console.log("[groq " + step + "] " + msg.content.slice(0, 300)); }
