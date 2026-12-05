@@ -1,0 +1,131 @@
+// A small coding agent that talks to the Gemini API directly.
+// The Gemini CLI keeps its own, smaller free allowance, so this path uses the
+// API instead. It reads, edits and checks files in the checked-out repo.
+import { readFileSync, writeFileSync, existsSync, statSync, unlinkSync } from "node:fs";
+import { execSync } from "node:child_process";
+import { join, resolve, dirname } from "node:path";
+
+const KEY = process.env.GEMINI_API_KEY || "";
+const TASK = (process.env.TASK_PROMPT || "").trim();
+const ROOT = process.cwd();
+const MODEL_MAIN = "gemini-3.5-flash";
+const MODEL_LITE = "gemini-3.5-flash-lite";
+const MAX_STEPS = 16;
+
+if (!KEY) { console.error("no GEMINI_API_KEY"); process.exit(41); }
+if (!TASK) { console.error("no TASK_PROMPT"); process.exit(42); }
+
+const RULES = existsSync(join(ROOT, "GEMINI.md")) ? readFileSync(join(ROOT, "GEMINI.md"), "utf8") : "";
+
+function safePath(p) {
+  const full = resolve(ROOT, p);
+  if (!full.startsWith(ROOT + "/")) throw new Error("path outside repo: " + p);
+  if (full.includes("/.git/")) throw new Error("no .git access");
+  if (full.includes("/.github/")) throw new Error("the agent never touches .github");
+  return full;
+}
+
+function listFiles() {
+  const out = execSync("git ls-files", { cwd: ROOT, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+  return out.split("\n").filter(Boolean).slice(0, 400).join("\n");
+}
+
+const tools = [{
+  function_declarations: [
+    { name: "list_files", description: "List the files tracked in the repository.", parameters: { type: "OBJECT", properties: {} } },
+    { name: "read_file", description: "Read a file from the repository.", parameters: { type: "OBJECT", properties: { path: { type: "STRING" } }, required: ["path"] } },
+    { name: "write_file", description: "Write the full new content of a file. Creates it if missing.", parameters: { type: "OBJECT", properties: { path: { type: "STRING" }, content: { type: "STRING" } }, required: ["path", "content"] } },
+    { name: "delete_file", description: "Delete a file from the repository.", parameters: { type: "OBJECT", properties: { path: { type: "STRING" } }, required: ["path"] } },
+    { name: "run_check", description: "Run a safe check command: either node --check on one file, or the project tests.", parameters: { type: "OBJECT", properties: { command: { type: "STRING", description: "One of: 'test', or 'check <path>'" } }, required: ["command"] } },
+  ],
+}];
+
+function runTool(name, args) {
+  try {
+    if (name === "list_files") return { result: listFiles() };
+    if (name === "read_file") {
+      const full = safePath(args.path);
+      if (!existsSync(full)) return { result: "missing: " + args.path };
+      if (statSync(full).size > 200000) return { result: "too big, read a smaller part" };
+      return { result: readFileSync(full, "utf8") };
+    }
+    if (name === "write_file") {
+      const full = safePath(args.path);
+      if (String(args.content).length > 400000) return { result: "refused: file too large" };
+      if (!existsSync(dirname(full))) execSync(`mkdir -p "${dirname(full)}"`);
+      writeFileSync(full, args.content, "utf8");
+      return { result: "written: " + args.path };
+    }
+    if (name === "delete_file") {
+      const full = safePath(args.path);
+      if (existsSync(full)) unlinkSync(full);
+      return { result: "deleted: " + args.path };
+    }
+    if (name === "run_check") {
+      const cmd = String(args.command || "");
+      let shell;
+      if (cmd === "test") shell = "cd server && npm test";
+      else if (cmd.startsWith("check ")) shell = `node --check "${safePath(cmd.slice(6).trim())}"`;
+      else return { result: "refused: only 'test' or 'check <path>'" };
+      try {
+        const out = execSync(shell, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
+        return { result: "ok\n" + out.slice(-4000) };
+      } catch (e) {
+        return { result: "failed\n" + String((e.stdout || "") + (e.stderr || "")).slice(-4000) };
+      }
+    }
+    return { result: "unknown tool" };
+  } catch (e) {
+    return { result: "error: " + e.message };
+  }
+}
+
+async function call(model, contents) {
+  const body = {
+    system_instruction: { parts: [{ text: RULES + "\n\nانت شغال جوه المستودع. استخدم الأدوات. لما تخلص قول DONE واكتب ملخص سطرين بالعربي." }] },
+    contents,
+    tools,
+    generation_config: { temperature: 0.2, max_output_tokens: 4096 },
+  };
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-goog-api-key": KEY },
+    body: JSON.stringify(body),
+  });
+  const data = await r.json().catch(() => null);
+  if (!r.ok) return { error: r.status, data };
+  return { parts: (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || [] };
+}
+
+let model = MODEL_MAIN;
+const contents = [{ role: "user", parts: [{ text: "الطلب:\n" + TASK }] }];
+let finalText = "";
+
+for (let step = 0; step < MAX_STEPS; step++) {
+  let res = await call(model, contents);
+  if (res.error === 429 || res.error === 503) {
+    console.log("main model limited, switching to lite");
+    model = MODEL_LITE;
+    res = await call(model, contents);
+  }
+  if (res.error) { console.error("model error", res.error, JSON.stringify(res.data).slice(0, 500)); process.exit(1); }
+
+  const parts = res.parts || [];
+  const calls = parts.filter((p) => p.functionCall);
+  const texts = parts.filter((p) => p.text).map((p) => p.text).join("\n").trim();
+  if (texts) { finalText = texts; console.log("[" + step + "] " + texts.slice(0, 400)); }
+
+  contents.push({ role: "model", parts });
+  if (!calls.length) break;
+
+  const responses = calls.map((c) => {
+    const name = c.functionCall.name;
+    const args = c.functionCall.args || {};
+    console.log("tool:", name, JSON.stringify(args).slice(0, 200));
+    return { functionResponse: { name, response: runTool(name, args) } };
+  });
+  contents.push({ role: "user", parts: responses });
+}
+
+console.log("=== final ===");
+console.log(finalText || "(no final message)");
