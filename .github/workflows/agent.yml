@@ -38,7 +38,6 @@ jobs:
           gemini -m gemini-3.5-flash --skip-trust --yolo \
             -p "$(cat /tmp/prompt.txt)" > /tmp/out.txt 2> /tmp/err.txt
           echo "gemini exit: $?"
-          tail -c 600 /tmp/out.txt > /tmp/summary.txt
           wc -c /tmp/out.txt /tmp/err.txt
 
       - name: Publish (token only in this step)
@@ -49,8 +48,21 @@ jobs:
         run: |
           set -uo pipefail
           BRANCH="agent/${TASK_ID}"
-          SUMMARY="$(tail -c 700 /tmp/summary.txt 2>/dev/null | tr -d '\r')"
-          [ -z "$SUMMARY" ] && SUMMARY="$(tail -c 400 /tmp/err.txt 2>/dev/null | tr -d '\r')"
+
+          # character-safe slicing, so Arabic text is never cut mid-letter
+          head_chars() { python3 -c 'import sys; print(sys.stdin.read()[:int(sys.argv[1])])' "$1"; }
+          tail_chars() { python3 -c 'import sys; print(sys.stdin.read()[-int(sys.argv[1]):])' "$1"; }
+          one_line()   { python3 -c 'import sys; print(" ".join(sys.stdin.read().split())[:int(sys.argv[1])])' "$1"; }
+
+          RAW="$(tr -d '\r' < /tmp/out.txt 2>/dev/null)"
+          ERR="$(tr -d '\r' < /tmp/err.txt 2>/dev/null)"
+          [ -z "$RAW" ] && RAW="$ERR"
+
+          # a code change is summarised from the end; a written answer is kept whole
+          SUMMARY="$(printf '%s' "$RAW" | tail_chars 700)"
+          ANSWER="$(printf '%s' "$RAW" | head_chars 3500)"
+          [ -z "$SUMMARY" ] && SUMMARY="مفيش مخرجات من الموديل."
+          [ -z "$ANSWER" ] && ANSWER="$SUMMARY"
 
           # CI config is never part of an agent change
           git checkout origin/main -- .github 2>/dev/null || true
@@ -85,8 +97,9 @@ jobs:
                 echo
                 echo "دمج الـ PR ده بينشر الموقع الجديد. راجعه الأول."
               } > /tmp/prbody.md
+              PR_TITLE="$(printf '%s' "$TASK_PROMPT" | one_line 60)"
               PR_URL="$(gh pr create --draft --base main --head "$BRANCH" \
-                --title "وكيل: $(printf '%s' "$TASK_PROMPT" | head -c 70)" \
+                --title "وكيل: ${PR_TITLE}" \
                 --body-file /tmp/prbody.md 2>/tmp/prerr.txt | tail -1)"
               if [ -z "$PR_URL" ]; then
                 STATUS=failed
@@ -97,6 +110,9 @@ jobs:
               SUMMARY="الدفع لـ GitHub فشل."
             fi
           fi
+
+          # a written answer is the whole point of the reply, so send it in full
+          if [ "$STATUS" = "nochange" ]; then SUMMARY="$ANSWER"; fi
 
           # log to the tracking issue so the relay can report back on Telegram
           gh label create agent-log --color FFD700 --description "agent request log" >/dev/null 2>&1 || true
