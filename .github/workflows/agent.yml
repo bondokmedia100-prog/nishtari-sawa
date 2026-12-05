@@ -1,0 +1,115 @@
+name: agent
+
+on:
+  repository_dispatch:
+    types: [agent-task]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  work:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Gemini CLI
+        run: npm install -g @google/gemini-cli@0.72.0
+
+      - name: Agent works (no publishing credentials in this step)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TASK_PROMPT: ${{ github.event.client_payload.prompt }}
+        run: |
+          set -uo pipefail
+          printf '%s' "$TASK_PROMPT" > /tmp/prompt.txt
+          gemini -m gemini-3.5-flash --skip-trust --yolo \
+            -p "$(cat /tmp/prompt.txt)" > /tmp/out.txt 2> /tmp/err.txt
+          echo "gemini exit: $?"
+          tail -c 600 /tmp/out.txt > /tmp/summary.txt
+          wc -c /tmp/out.txt /tmp/err.txt
+
+      - name: Publish (token only in this step)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TASK_ID: ${{ github.event.client_payload.task_id }}
+          TASK_PROMPT: ${{ github.event.client_payload.prompt }}
+        run: |
+          set -uo pipefail
+          BRANCH="agent/${TASK_ID}"
+          SUMMARY="$(tail -c 700 /tmp/summary.txt 2>/dev/null | tr -d '\r')"
+          [ -z "$SUMMARY" ] && SUMMARY="$(tail -c 400 /tmp/err.txt 2>/dev/null | tr -d '\r')"
+
+          # CI config is never part of an agent change
+          git checkout origin/main -- .github 2>/dev/null || true
+          git clean -fdq .github 2>/dev/null || true
+
+          STATUS=nochange
+          PR_URL=""
+          if ! git status --porcelain | grep -q .; then
+            STATUS=nochange
+          else
+            git config user.name "nishtari-agent"
+            git config user.email "agent@users.noreply.github.com"
+            git checkout -b "$BRANCH" 2>/dev/null || true
+            git add -A
+            git -c core.hooksPath=/dev/null commit -q --no-verify -m "agent: ${TASK_ID}"
+            git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+            if git -c core.hooksPath=/dev/null push -q origin "$BRANCH"; then
+              STATUS=done
+              git diff --stat "origin/main..${BRANCH}" > /tmp/stat.txt 2>/dev/null || true
+              {
+                echo "تعديل من الوكيل بناءً على طلب من تليجرام."
+                echo
+                echo "**الطلب:**"
+                echo '```'
+                printf '%s\n' "$TASK_PROMPT"
+                echo '```'
+                echo
+                echo "**الملفات اللي اتغيرت:**"
+                echo '```'
+                cat /tmp/stat.txt
+                echo '```'
+                echo
+                echo "دمج الـ PR ده بينشر الموقع الجديد. راجعه الأول."
+              } > /tmp/prbody.md
+              PR_URL="$(gh pr create --draft --base main --head "$BRANCH" \
+                --title "وكيل: $(printf '%s' "$TASK_PROMPT" | head -c 70)" \
+                --body-file /tmp/prbody.md 2>/tmp/prerr.txt | tail -1)"
+              if [ -z "$PR_URL" ]; then
+                STATUS=failed
+                SUMMARY="فتح الفرع بس الـ PR فشل: $(tail -c 300 /tmp/prerr.txt)"
+              fi
+            else
+              STATUS=failed
+              SUMMARY="الدفع لـ GitHub فشل."
+            fi
+          fi
+
+          # log to the tracking issue so the relay can report back on Telegram
+          gh label create agent-log --color FFD700 --description "agent request log" >/dev/null 2>&1 || true
+          ISSUE="$(gh issue list --label agent-log --state open --json number --jq '.[0].number // empty' 2>/dev/null)"
+          if [ -z "$ISSUE" ]; then
+            gh issue create --title "سجل طلبات الوكيل" --label agent-log \
+              --body "كل طلب بيتبعت من تليجرام بيتسجل هنا كتعليق. الأوامر بتتبعت من تليجرام." >/dev/null 2>&1 || true
+            ISSUE="$(gh issue list --label agent-log --state open --json number --jq '.[0].number // empty' 2>/dev/null)"
+          fi
+          PAYLOAD="$(jq -nc --arg s "$STATUS" --arg sum "$SUMMARY" --arg pr "$PR_URL" \
+            '{status:$s,summary:$sum,pr:$pr}')"
+          if [ -n "$ISSUE" ]; then
+            printf '<!-- agent-task:%s -->\n%s\n' "$TASK_ID" "$PAYLOAD" > /tmp/comment.md
+            gh issue comment "$ISSUE" --body-file /tmp/comment.md >/dev/null 2>&1 || true
+          fi
+          echo "status=$STATUS pr=$PR_URL issue=$ISSUE"
