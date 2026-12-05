@@ -97,18 +97,33 @@ async function call(model, contents) {
   return { parts: (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || [] };
 }
 
-let model = MODEL_MAIN;
-const contents = [{ role: "user", parts: [{ text: "الطلب:\n" + TASK }] }];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// free tiers rate limit per minute as well as per day, and an agent loop fires
+// many calls quickly, so wait and retry instead of dying on the first 429
+async function callWithRetry(contents) {
+  let model = MODEL_MAIN;
+  let lastErr = 0;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const res = await call(model, contents);
+    if (!res.error) return res;
+    lastErr = res.error;
+    if (res.error !== 429 && res.error !== 503) return res;
+    if (attempt === 2) { model = MODEL_LITE; console.log("switching to lite"); }
+    const wait = Math.min(20000, 5000 * Math.pow(2, attempt % 3));
+    console.log("limited (" + res.error + "), waiting " + wait + "ms");
+    await sleep(wait);
+  }
+  return { error: lastErr };
+}
+
 let finalText = "";
+const contents = [{ role: "user", parts: [{ text: "الطلب:\n" + TASK }] }];
 
 for (let step = 0; step < MAX_STEPS; step++) {
-  let res = await call(model, contents);
-  if (res.error === 429 || res.error === 503) {
-    console.log("main model limited, switching to lite");
-    model = MODEL_LITE;
-    res = await call(model, contents);
-  }
-  if (res.error) { console.error("model error", res.error, JSON.stringify(res.data).slice(0, 500)); process.exit(1); }
+  const res = await callWithRetry(contents);
+  if (res.error) { console.log("MODEL ERROR " + res.error + " " + JSON.stringify(res.data || {}).slice(0, 300)); process.exit(1); }
+  await sleep(2000);
 
   const parts = res.parts || [];
   const calls = parts.filter((p) => p.functionCall);
