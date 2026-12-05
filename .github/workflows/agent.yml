@@ -124,6 +124,12 @@ jobs:
             SUMMARY="الموديل وقف بمشكلة (كود ${RC}). $(printf '%s' "$ERR" | tail_chars 600)"
           fi
 
+          # a raw provider stack trace is not something a person should receive
+          if printf '%s' "$SUMMARY" | grep -qiE "429|quota exceeded|exhausted your daily quota|rate-limit"; then
+            STATUS=failed
+            SUMMARY="خلصت الحصة المجانية للموديل النهارده، فمش قادر أشتغل دلوقتي. الحصة بتتجدد تاني الصبح، أو نربط مفتاح مدفوع ونشتغل على طول."
+          fi
+
           # a written answer is the whole point of the reply, so send it in full
           if [ "$STATUS" = "nochange" ]; then SUMMARY="$ANSWER"; fi
 
