@@ -25,9 +25,6 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Install Gemini CLI
-        run: npm install -g @google/gemini-cli@0.72.0
-
       - name: Agent works (no publishing credentials in this step)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -36,24 +33,13 @@ jobs:
           set -uo pipefail
           printf '%s' "$TASK_PROMPT" > /tmp/prompt.txt
           set +e
-          FALLBACK=0
-          MODEL="gemini-3.5-flash"
-          gemini -m "$MODEL" --skip-trust --yolo \
-            -p "$(cat /tmp/prompt.txt)" > /tmp/out.txt 2> /tmp/err.txt
+          node .github/agent/agent.mjs > /tmp/out.txt 2> /tmp/err.txt
           RC=$?
-          # out of free quota on the main model: keep the bot alive on the lite model
-          if [ "$RC" != "0" ] && grep -qiE "429|quota|rate.limit" /tmp/err.txt /tmp/out.txt 2>/dev/null; then
-            echo "main model out of quota, falling back to lite"
-            MODEL="gemini-3.5-flash-lite"
-            gemini -m "$MODEL" --skip-trust --yolo \
-              -p "$(cat /tmp/prompt.txt)" > /tmp/out.txt 2> /tmp/err.txt
-            RC=$?
-            FALLBACK=1
-          fi
           set -e
-          echo "gemini exit: $RC model: $MODEL fallback: $FALLBACK"
+          echo "agent exit: $RC"
           echo "$RC" > /tmp/rc.txt
-          echo "$FALLBACK" > /tmp/fallback.txt
+          echo "0" > /tmp/fallback.txt
+          tail -c 1500 /tmp/out.txt
           wc -c /tmp/out.txt /tmp/err.txt
           # a model failure is reported to the user, never a silent dead run
           exit 0
