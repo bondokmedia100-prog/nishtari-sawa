@@ -106,7 +106,7 @@ async function callWithRetry(contents) {
   let lastErr = 0;
   for (let attempt = 0; attempt < 6; attempt++) {
     const res = await call(model, contents);
-    if (!res.error) return res;
+    if (!res.error) { res.retried = attempt > 0; return res; }
     lastErr = res.error;
     if (res.error !== 429 && res.error !== 503) return res;
     if (attempt === 2) { model = MODEL_LITE; console.log("switching to lite"); }
@@ -117,12 +117,82 @@ async function callWithRetry(contents) {
   return { error: lastErr };
 }
 
+// ---------- Groq, used when Google is out ----------
+// Groq's free tier caps tokens per minute, so this path sends less and clips
+// tool results hard. It is a rescue path, not the main one.
+const GROQ_KEY = process.env.GROQ_API_KEY || "";
+const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
+const GROQ_CLIP = 3500;
+
+function groqTools() {
+  return tools[0].function_declarations.map((f) => ({
+    type: "function",
+    function: { name: f.name, description: f.description, parameters: f.parameters },
+  }));
+}
+
+async function runGroq() {
+  if (!GROQ_KEY) return { ok: false, why: "no GROQ_API_KEY" };
+  const messages = [
+    { role: "system", content: RULES + "\n\nانت شغال جوه المستودع. استخدم الأدوات. لما تخلص قول DONE واكتب ملخص سطرين بالعربي. متقراش ملفات كبيرة كلها، خد اللي تحتاجه بس." },
+    { role: "user", content: "الطلب:\n" + TASK },
+  ];
+  let finalText = "";
+  for (let step = 0; step < 10; step++) {
+    let r = null, data = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer " + GROQ_KEY },
+        body: JSON.stringify({ model: GROQ_MODEL, messages, tools: groqTools(), tool_choice: "auto", temperature: 0.2, max_completion_tokens: 2048 }),
+      });
+      data = await r.json().catch(() => null);
+      if (r.ok) break;
+      const wait = 6000 * (attempt + 1);
+      console.log("groq " + r.status + ", waiting " + wait + "ms");
+      await sleep(wait);
+      data = null;
+    }
+    if (!data) { console.log("GROQ ERROR after retries"); return { ok: false, why: "groq failed" }; }
+    const msg = data.choices && data.choices[0] && data.choices[0].message;
+    if (!msg) return { ok: false, why: "empty groq response" };
+    if (msg.content) { finalText = msg.content; console.log("[groq " + step + "] " + msg.content.slice(0, 300)); }
+    const calls = msg.tool_calls || [];
+    messages.push({ role: "assistant", content: msg.content || "", tool_calls: calls.length ? calls : undefined });
+    if (!calls.length) return { ok: true, text: finalText };
+    for (const c of calls) {
+      let args = {};
+      try { args = JSON.parse(c.function.arguments || "{}"); } catch (e) { args = {}; }
+      console.log("groq tool:", c.function.name, JSON.stringify(args).slice(0, 160));
+      const out = runTool(c.function.name, args);
+      messages.push({ role: "tool", tool_call_id: c.id, content: String(out.result || "").slice(0, GROQ_CLIP) });
+    }
+    await sleep(1500);
+  }
+  return { ok: true, text: finalText };
+}
+
 let finalText = "";
 const contents = [{ role: "user", parts: [{ text: "الطلب:\n" + TASK }] }];
 
+let strikes = 0;
 for (let step = 0; step < MAX_STEPS; step++) {
   const res = await callWithRetry(contents);
-  if (res.error) { console.log("MODEL ERROR " + res.error + " " + JSON.stringify(res.data || {}).slice(0, 300)); process.exit(1); }
+  if (res.retried) strikes++;
+  if (strikes >= 2) {
+    console.log("google keeps limiting, moving this task to groq");
+    const g = await runGroq();
+    console.log("=== final ===");
+    console.log(g.ok ? g.text : "failed: " + g.why);
+    process.exit(g.ok ? 0 : 1);
+  }
+  if (res.error) {
+    console.log("MODEL ERROR " + res.error + " " + JSON.stringify(res.data || {}).slice(0, 300));
+    const g = await runGroq();
+    console.log("=== final ===");
+    console.log(g.ok ? g.text : "failed: " + g.why);
+    process.exit(g.ok ? 0 : 1);
+  }
   await sleep(2000);
 
   const parts = res.parts || [];

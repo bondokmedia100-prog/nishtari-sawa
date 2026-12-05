@@ -152,7 +152,11 @@ jobs:
           if [ "$STATUS" = "done" ] && [ "${TESTNOTE:-}" = "الاختبارات فشلت" ]; then
             SUMMARY="${SUMMARY} (الاختبارات فشلت، متدمجش قبل ما تتصلح)"
           fi
-          if [ "$STATUS" = "nochange" ]; then SUMMARY="$ANSWER"; fi
+          # a dispatched task that changed nothing is a failure, not an answer
+          if [ "$STATUS" = "nochange" ]; then
+            STATUS=failed
+            SUMMARY="مقدرتش أنفذ الطلب، مفيش أي ملف اتغير في المشروع.\n\n$(printf '%s' "$ANSWER" | head_chars 400)"
+          fi
 
           # say plainly which model answered, when it is not the usual one
           if [ "$FB" = "1" ] && [ "$RC" = "0" ]; then
