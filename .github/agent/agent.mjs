@@ -56,8 +56,11 @@ function runTool(name, args) {
       const body = readFileSync(full, "utf8");
       const lines = body.split("\n");
       if (lines.length > 400) {
-        const start = Math.max(1, parseInt(args.start || 1, 10) || 1);
-        const want = Math.min(200, parseInt(args.lines || 80, 10) || 80);
+        // models name these fields differently; take whichever they send
+        const from = args.start || args.line_start || args.offset || 1;
+        const count = args.lines || (args.line_end ? Math.max(1, parseInt(args.line_end, 10) - parseInt(from, 10) + 1) : (args.limit || 80));
+        const start = Math.max(1, parseInt(from, 10) || 1);
+        const want = Math.min(200, parseInt(count, 10) || 80);
         const slice = lines.slice(start - 1, start - 1 + want);
         return { result: "lines " + start + "-" + (start - 1 + slice.length) + " of " + lines.length + "\n" + slice.join("\n") };
       }
