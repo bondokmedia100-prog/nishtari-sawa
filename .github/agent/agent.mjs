@@ -149,7 +149,9 @@ async function callWithRetry(contents) {
     if (!res.error) { res.retried = attempt > 0; return res; }
     lastErr = res.error;
     if (res.error !== 429 && res.error !== 503) return res;
-    if (attempt === 2) { model = MODEL_LITE; console.log("switching to lite"); }
+    // the two models have separate daily allowances, so a capped flash should
+    // hand over to lite at once instead of sleeping on a quota that is gone
+    if (model === MODEL_MAIN) { model = MODEL_LITE; console.log("quota on flash, switching to lite"); await sleep(3000); continue; }
     const wait = Math.min(20000, 5000 * Math.pow(2, attempt % 3));
     console.log("limited (" + res.error + "), waiting " + wait + "ms");
     await sleep(wait);
