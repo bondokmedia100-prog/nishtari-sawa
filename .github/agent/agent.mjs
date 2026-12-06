@@ -144,14 +144,17 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function callWithRetry(contents) {
   let model = MODEL_MAIN;
   let lastErr = 0;
+  let waited = false;
   for (let attempt = 0; attempt < 6; attempt++) {
     const res = await call(model, contents);
-    if (!res.error) { res.retried = attempt > 0; return res; }
+    // a handover from flash to lite is not a strike: the task is still moving
+    if (!res.error) { res.retried = waited; return res; }
     lastErr = res.error;
     if (res.error !== 429 && res.error !== 503) return res;
     // the two models have separate daily allowances, so a capped flash should
     // hand over to lite at once instead of sleeping on a quota that is gone
     if (model === MODEL_MAIN) { model = MODEL_LITE; console.log("quota on flash, switching to lite"); await sleep(3000); continue; }
+    waited = true;
     const wait = Math.min(20000, 5000 * Math.pow(2, attempt % 3));
     console.log("limited (" + res.error + "), waiting " + wait + "ms");
     await sleep(wait);
@@ -164,7 +167,7 @@ async function callWithRetry(contents) {
 // tool results hard. It is a rescue path, not the main one.
 const GROQ_KEY = process.env.GROQ_API_KEY || "";
 const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
-const GROQ_CLIP = 1200;
+const GROQ_CLIP = 900;
 // two free models so one hitting its per-minute cap does not end the task
 const GROQ_MODELS = [GROQ_MODEL, "qwen/qwen3.8-27b"].filter((m, i, a) => a.indexOf(m) === i);
 
@@ -196,6 +199,13 @@ async function runGroq() {
   let lastGroqErr = "";
   let mi = 0;
   for (let step = 0; step < 22; step++) {
+    // groq rejects the whole request when it is over the per-minute budget, so
+    // old tool results are dropped instead of piling up
+    if (messages.length > 9) {
+      let start = Math.max(2, messages.length - 6);
+      while (start > 2 && messages[start].role === "tool") start--;
+      if (start > 2) messages.splice(2, start - 2);
+    }
     let r = null, data = null;
     for (let attempt = 0; attempt < 6; attempt++) {
       r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
