@@ -10,7 +10,7 @@ const TASK = (process.env.TASK_PROMPT || "").trim();
 const ROOT = process.cwd();
 const MODEL_MAIN = "gemini-3.5-flash";
 const MODEL_LITE = "gemini-3.5-flash-lite";
-const MAX_STEPS = 16;
+const MAX_STEPS = 26;
 
 if (!KEY) { console.error("no GEMINI_API_KEY"); process.exit(41); }
 if (!TASK) { console.error("no TASK_PROMPT"); process.exit(42); }
@@ -122,7 +122,7 @@ function runTool(name, args) {
 
 async function call(model, contents) {
   const body = {
-    system_instruction: { parts: [{ text: RULES + "\n\nانت شغال جوه المستودع. استخدم الأدوات. لما تخلص قول DONE واكتب ملخص سطرين بالعربي." }] },
+    system_instruction: { parts: [{ text: RULES + "\n\nانت شغال جوه المستودع. استخدم الأدوات. متلفش كتير: ٣ بحث أو قراءة كفاية، وبعدها اكتب الكود. متقولش DONE غير لما تكون كتبت ملف. لما تخلص اكتب ملخص سطرين بالعربي." }] },
     contents,
     tools,
     generation_config: { temperature: 0.2, max_output_tokens: 4096 },
