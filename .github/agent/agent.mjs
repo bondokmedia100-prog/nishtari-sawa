@@ -243,7 +243,7 @@ async function runGroq() {
       r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
         headers: { "content-type": "application/json", authorization: "Bearer " + GROQ_KEY },
-        body: JSON.stringify({ model: GROQ_MODELS[mi], messages, tools: groqTools(), tool_choice: "auto", parallel_tool_calls: false, reasoning_effort: "low", temperature: 0.2, max_completion_tokens: 3072 }),
+        body: JSON.stringify({ model: GROQ_MODELS[mi], messages, tools: groqTools(), tool_choice: "auto", parallel_tool_calls: false, reasoning_effort: "low", temperature: 0.2, max_completion_tokens: GROQ_MODELS[mi].startsWith("qwen") ? 900 : 2000 }),
       });
       data = await r.json().catch(() => null);
       if (r.ok) break;
