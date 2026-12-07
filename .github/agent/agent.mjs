@@ -8,6 +8,11 @@ import { join, resolve, dirname } from "node:path";
 const KEY = process.env.GEMINI_API_KEY || "";
 const TASK = (process.env.TASK_PROMPT || "").trim();
 const ROOT = process.cwd();
+// a private repo must never reach a provider whose free terms exclude
+// confidential input: with AI_STRICT set there is no fallback at all
+const STRICT = process.env.AI_STRICT === "1";
+const QUIET = process.env.AGENT_QUIET === "1";
+const log = (...a) => { if (!QUIET) console.log(...a); };
 const MODEL_MAIN = "gemini-3.5-flash";
 const MODEL_LITE = "gemini-3.5-flash-lite";
 const MAX_STEPS = 40;
@@ -265,14 +270,14 @@ async function runGroq() {
     }
     const msg = data.choices && data.choices[0] && data.choices[0].message;
     if (!msg) return { ok: false, why: "empty groq response" };
-    if (msg.content) { finalText = msg.content; console.log("[groq " + step + "] " + msg.content.slice(0, 300)); }
+    if (msg.content) { finalText = msg.content; log("[groq " + step + "] " + msg.content.slice(0, 300)); }
     const calls = msg.tool_calls || [];
     messages.push({ role: "assistant", content: msg.content || "", tool_calls: calls.length ? calls : undefined });
     if (!calls.length) return { ok: true, text: finalText };
     for (const c of calls) {
       let args = {};
       try { args = JSON.parse(c.function.arguments || "{}"); } catch (e) { args = {}; }
-      console.log("groq tool:", c.function.name, JSON.stringify(args).slice(0, 160));
+      log("groq tool:", c.function.name, JSON.stringify(args).slice(0, 160));
       const out = runTool(c.function.name, args);
       messages.push({ role: "tool", tool_call_id: c.id, content: String(out.result || "").slice(0, GROQ_CLIP) });
     }
@@ -315,7 +320,7 @@ async function runWorkersAi() {
     const res = await workersAiChat(messages);
     if (res.error) return { ok: false, why: "workers ai: " + res.error, text: finalText };
     const msg = res.msg;
-    if (msg.content) { finalText = msg.content; console.log("[wai " + step + "] " + msg.content.slice(0, 300)); }
+    if (msg.content) { finalText = msg.content; log("[wai " + step + "] " + msg.content.slice(0, 300)); }
     const calls = msg.tool_calls || [];
     messages.push({ role: "assistant", content: msg.content || "", tool_calls: calls.length ? calls : undefined });
     if (!calls.length) return { ok: true, text: finalText };
@@ -328,7 +333,7 @@ async function runWorkersAi() {
         result = "you already ran this exact call. Use read_file with start and lines, then patch_file.";
       } else {
         seen.add(sig);
-        console.log("wai tool:", c.function.name, JSON.stringify(args).slice(0, 160));
+        log("wai tool:", c.function.name, JSON.stringify(args).slice(0, 160));
         const out = runTool(c.function.name, args);
         result = String(out.result || "");
         if (/^(patched|written|deleted)/.test(result)) wrote = true;
@@ -355,7 +360,7 @@ try {
   const p = await call(MODEL_MAIN, [{ role: "user", parts: [{ text: "اعمل خطة قصيرة (٥ سطور بالكتير) لتنفيذ الطلب ده في المستودع. اذكر الملفات اللي هتلمسها والترتيب." }] }]);
   PLAN = (p.parts || []).map((x) => x.text || "").join("").trim().slice(0, 700);
   if (PLAN) {
-    console.log("plan: " + PLAN.replace(/\n/g, " | ").slice(0, 300));
+    log("plan: " + PLAN.replace(/\n/g, " | ").slice(0, 300));
     contents[0].parts[0].text = "الخطة:\n" + PLAN + "\n\n" + contents[0].parts[0].text;
   }
 } catch (e) { console.log("plan failed: " + e.message); }
@@ -373,7 +378,17 @@ if (AI_URL && AI_SECRET) {
     saveFinal(w.text || "عدلت الملفات، شوف الـ PR.");
     process.exit(0);
   }
+  if (STRICT) {
+    console.log("strict: the approved route did not finish, refusing to fall back");
+    saveFinal("مقدرتش أخلص الطلب على المسار المعتمد، ومش هحوّله لموديل تاني من غير موافقة.");
+    process.exit(1);
+  }
   console.log("workers ai changed nothing: " + (w.why || "no edits") + " — falling back to gemini/groq");
+}
+if (STRICT) {
+  console.log("strict: no approved model route is configured for this repo");
+  saveFinal("مفيش مسار موديل معتمد للريبو ده، فمش هنفذ الطلب.");
+  process.exit(1);
 }
 
 let strikes = 0;
@@ -382,6 +397,7 @@ let wrote = false;
 for (let step = 0; step < MAX_STEPS; step++) {
   const res = await callWithRetry(contents);
   if (res.retried) strikes++;
+  if (strikes >= 2 && STRICT) { console.log("strict: refusing the groq fallback"); saveFinal("الموديل الأساسي مش متاح، ومش هنزل لمسار تاني."); process.exit(1); }
   if (strikes >= 2) {
     console.log("google keeps limiting, moving this task to groq");
     const g = await runGroq();
@@ -403,7 +419,7 @@ for (let step = 0; step < MAX_STEPS; step++) {
   const parts = res.parts || [];
   const calls = parts.filter((p) => p.functionCall);
   const texts = parts.filter((p) => p.text).map((p) => p.text).join("\n").trim();
-  if (texts) { finalText = texts; console.log("[" + step + "] " + texts.slice(0, 400)); }
+  if (texts) { finalText = texts; log("[" + step + "] " + texts.slice(0, 400)); }
 
   contents.push({ role: "model", parts });
   if (!calls.length) break;
@@ -413,11 +429,11 @@ for (let step = 0; step < MAX_STEPS; step++) {
     const args = c.functionCall.args || {};
     const sig = name + "|" + JSON.stringify(args);
     if (seenCalls.has(sig)) {
-      console.log("repeat:", name, JSON.stringify(args).slice(0, 120));
+      log("repeat:", name, JSON.stringify(args).slice(0, 120));
       return { functionResponse: { name, response: { result: "you already ran this exact call and its result is above. Do not repeat it: read the lines with read_file(start, lines), then edit with patch_file." } } };
     }
     seenCalls.add(sig);
-    console.log("tool:", name, JSON.stringify(args).slice(0, 200));
+    log("tool:", name, JSON.stringify(args).slice(0, 200));
     const out = runTool(name, args);
     if (/^(patched|written|deleted)/.test(String(out.result || ""))) wrote = true;
     return { functionResponse: { name, response: out } };

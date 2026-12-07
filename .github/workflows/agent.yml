@@ -32,6 +32,30 @@ jobs:
           path: .agent-src
           persist-credentials: false
 
+      # which model routes this repo may use. public repos may fall back to the
+      # free Gemini and Groq keys; anything else is treated as private
+      - name: Routing policy for this repo
+        id: policy
+        env:
+          TARGET_REPO: ${{ github.event.client_payload.repo || github.repository }}
+        run: |
+          PUBLIC_REPOS="bondokmedia100-prog/nishtari-sawa"
+          if printf '%s\n' $PUBLIC_REPOS | grep -qx "$TARGET_REPO"; then
+            echo "private=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "private=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # the runner prints each step's env, so the prompt is masked before any
+      # step that carries it runs
+      - name: Mask the task prompt
+        env:
+          TASK_PROMPT: ${{ github.event.client_payload.prompt }}
+        run: |
+          printf '%s' "$TASK_PROMPT" | while IFS= read -r line; do
+            if [ -n "$line" ]; then echo "::add-mask::$line"; fi
+          done
+
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
@@ -39,8 +63,10 @@ jobs:
 
       - name: Agent works (no publishing credentials in this step)
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ steps.policy.outputs.private == 'true' && '' || secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ steps.policy.outputs.private == 'true' && '' || secrets.GROQ_API_KEY }}
+          AI_STRICT: ${{ steps.policy.outputs.private == 'true' && '1' || '0' }}
+          AGENT_QUIET: ${{ steps.policy.outputs.private == 'true' && '1' || '0' }}
           GROQ_MODEL: openai/gpt-oss-120b
           AI_RELAY_URL: https://nishtari-agent-relay.bondok-sales.workers.dev/ai
           AI_RELAY_SECRET: ${{ secrets.AGENT_RELAY_SECRET }}
@@ -56,7 +82,11 @@ jobs:
           echo "agent exit: $RC"
           echo "$RC" > /tmp/rc.txt
           echo "0" > /tmp/fallback.txt
-          tail -c 1500 /tmp/out.txt
+          if [ "${AGENT_QUIET:-0}" = "1" ]; then
+            echo "agent output suppressed: private repo"
+          else
+            tail -c 1500 /tmp/out.txt
+          fi
           wc -c /tmp/out.txt /tmp/err.txt
           # a model failure is reported to the user, never a silent dead run
           exit 0
