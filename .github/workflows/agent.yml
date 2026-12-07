@@ -89,7 +89,24 @@ jobs:
             if [ -f server/package.json ]; then
               if ( cd server && npm ci --no-audit --no-fund ) > /tmp/npmci.txt 2>&1; then :; else ( cd server && npm install --no-audit --no-fund ) >> /tmp/npmci.txt 2>&1 || true; fi
               if ( cd server && npm test ) > /tmp/test.txt 2>&1; then TRC=0; else TRC=1; fi
-              if [ "$TRC" = "0" ]; then TESTNOTE="الاختبارات عدت"; else TESTNOTE="الاختبارات فشلت"; fi
+              if [ "$TRC" = "0" ]; then TESTNOTE="الاختبارات عدت"; else
+                # say whether these failures are ours or were already on main
+                TESTNOTE="الاختبارات فيها فشل"
+                git fetch -q origin main || true
+                if git worktree add -q /tmp/basew origin/main 2>/dev/null && [ -d /tmp/basew/server ]; then
+                  ln -sfn "$PWD/server/node_modules" /tmp/basew/server/node_modules || true
+                  ( cd /tmp/basew/server && npm test ) > /tmp/basetest.txt 2>&1 || true
+                  grep -E "^not ok" /tmp/test.txt | sed -E 's/^not ok [0-9]+ - //' | sort -u > /tmp/fb.txt
+                  grep -E "^not ok" /tmp/basetest.txt | sed -E 's/^not ok [0-9]+ - //' | sort -u > /tmp/fm.txt
+                  NEWF="$(comm -23 /tmp/fb.txt /tmp/fm.txt | head -3 | tr '\n' '؛')"
+                  if [ -z "$NEWF" ]; then
+                    TESTNOTE="الاختبارات الفاشلة كانت فاشلة أصلاً على main قبل التعديل ده"
+                  else
+                    TESTNOTE="التعديل ده كسر اختبارات: $NEWF"
+                  fi
+                  git worktree remove --force /tmp/basew 2>/dev/null || true
+                fi
+              fi
               tail -c 900 /tmp/test.txt > /tmp/testtail.txt 2>/dev/null || true
             fi
             echo "tests: $TESTNOTE"
@@ -151,8 +168,8 @@ jobs:
           fi
 
           # a written answer is the whole point of the reply, so send it in full
-          if [ "$STATUS" = "done" ] && [ "${TESTNOTE:-}" = "الاختبارات فشلت" ]; then
-            SUMMARY="${SUMMARY} (الاختبارات فشلت، متدمجش قبل ما تتصلح)"
+          if [ "$STATUS" = "done" ] && [ "${TRC:-0}" = "1" ]; then
+            SUMMARY="${SUMMARY} (${TESTNOTE})"
           fi
           # a dispatched task that changed nothing is a failure, not an answer
           if [ "$STATUS" = "nochange" ]; then
