@@ -310,7 +310,8 @@ async function runWorkersAi() {
   ];
   let finalText = "";
   const seen = new Set();
-  for (let step = 0; step < 30; step++) {
+  let wrote = false;
+  for (let step = 0; step < 60; step++) {
     const res = await workersAiChat(messages);
     if (res.error) return { ok: false, why: "workers ai: " + res.error, text: finalText };
     const msg = res.msg;
@@ -328,12 +329,18 @@ async function runWorkersAi() {
       } else {
         seen.add(sig);
         console.log("wai tool:", c.function.name, JSON.stringify(args).slice(0, 160));
-        result = String(runTool(c.function.name, args).result || "");
+        const out = runTool(c.function.name, args);
+        result = String(out.result || "");
+        if (/^(patched|written|deleted)/.test(result)) wrote = true;
       }
       messages.push({ role: "tool", tool_call_id: c.id, content: result.slice(0, 1500) });
     }
     // keep the request small: drop the oldest tool round once it grows
     if (messages.length > 13) messages.splice(2, messages.length - 13);
+    // reading is not progress: after a few rounds it has to edit
+    if (!wrote && step === 6) {
+      messages.push({ role: "user", content: "بطّل قراءة. نفّذ patch_file دلوقتي: النص القديم بالظبط زي ما هو في الملف، والنص الجديد المطلوب. متبعتش أي قراءة أو بحث تاني قبل التعديل." });
+    }
   }
   return { ok: true, text: finalText };
 }
