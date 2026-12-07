@@ -162,6 +162,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // free tiers rate limit per minute as well as per day, and an agent loop fires
 // many calls quickly, so wait and retry instead of dying on the first 429
+// flash-lite cannot carry a real edit: it searches in circles and never writes.
+// so when flash's daily quota is gone, the whole task moves to groq instead.
+let flashChecked = false;
+let flashGone = false;
+
 async function callWithRetry(contents) {
   let model = MODEL_MAIN;
   let lastErr = 0;
@@ -169,11 +174,17 @@ async function callWithRetry(contents) {
   for (let attempt = 0; attempt < 6; attempt++) {
     const res = await call(model, contents);
     // a handover from flash to lite is not a strike: the task is still moving
-    if (!res.error) { res.retried = waited; return res; }
+    if (!res.error) { flashChecked = true; res.retried = waited; return res; }
     lastErr = res.error;
     if (res.error !== 429 && res.error !== 503) return res;
-    // the two models have separate daily allowances, so a capped flash should
-    // hand over to lite at once instead of sleeping on a quota that is gone
+    // flash out of quota on the very first call: hand the task to groq rather
+    // than dropping to a model that cannot finish it
+    if (model === MODEL_MAIN && res.error === 429 && !flashChecked) {
+      flashChecked = true;
+      flashGone = true;
+      console.log("flash quota is gone for today, running the whole task on groq");
+      return { error: 429 };
+    }
     if (model === MODEL_MAIN) { model = MODEL_LITE; console.log("quota on flash, switching to lite"); await sleep(3000); continue; }
     waited = true;
     const wait = Math.min(20000, 5000 * Math.pow(2, attempt % 3));
