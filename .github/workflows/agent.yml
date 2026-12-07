@@ -22,6 +22,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # the agent code always comes from this repository, even when the task
+      # targets another one: the target checkout above is what it edits
+      - name: Checkout the agent source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: main
+          path: .agent-src
+          persist-credentials: false
+
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
@@ -37,7 +47,7 @@ jobs:
           set -uo pipefail
           printf '%s' "$TASK_PROMPT" > /tmp/prompt.txt
           set +e
-          node .github/agent/agent.mjs > /tmp/out.txt 2> /tmp/err.txt
+          node .agent-src/.github/agent/agent.mjs > /tmp/out.txt 2> /tmp/err.txt
           RC=$?
           set -e
           echo "agent exit: $RC"
@@ -57,6 +67,9 @@ jobs:
           TASK_PROMPT: ${{ github.event.client_payload.prompt }}
         run: |
           set -uo pipefail
+          set +e
+          # the agent's own checkout sits inside the workspace but is never part of a change
+          echo ".agent-src/" >> .git/info/exclude
           BRANCH="agent/${TASK_ID}"
           TARGET_NAME="${TARGET_REPO#*/}"
           # hard limit: every change lands on an agent branch, never on main
@@ -68,9 +81,9 @@ jobs:
           one_line()   { python3 -c 'import sys; print(" ".join(sys.stdin.read().split())[:int(sys.argv[1])])' "$1"; }
 
           # only the agent's final message may reach the user, never its trace
-          FINAL="$(tr -d '\r' < /tmp/final.txt 2>/dev/null)"
-          RAW="${FINAL:-$(tr -d '\r' < /tmp/out.txt 2>/dev/null)}"
-          ERR="$(tr -d '\r' < /tmp/err.txt 2>/dev/null)"
+          FINAL="$(cat /tmp/final.txt 2>/dev/null || :)"
+          RAW="${FINAL:-$(cat /tmp/out.txt 2>/dev/null || :)}"
+          ERR="$(cat /tmp/err.txt 2>/dev/null || :)"
           [ -z "$RAW" ] && RAW="$ERR"
 
           # a code change is summarised from the end; a written answer is kept whole
