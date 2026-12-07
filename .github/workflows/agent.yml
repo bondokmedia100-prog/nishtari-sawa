@@ -17,6 +17,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          repository: ${{ github.event.client_payload.repo || github.repository }}
+          token: ${{ secrets.AGENT_PAT || secrets.GITHUB_TOKEN }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -48,12 +50,17 @@ jobs:
 
       - name: Publish (token only in this step)
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.AGENT_PAT || secrets.GITHUB_TOKEN }}
+          TARGET_REPO: ${{ github.event.client_payload.repo || github.repository }}
+          LOG_REPO: ${{ github.repository }}
           TASK_ID: ${{ github.event.client_payload.task_id }}
           TASK_PROMPT: ${{ github.event.client_payload.prompt }}
         run: |
           set -uo pipefail
           BRANCH="agent/${TASK_ID}"
+          TARGET_NAME="${TARGET_REPO#*/}"
+          # hard limit: every change lands on an agent branch, never on main
+          case "$BRANCH" in agent/*) ;; *) BRANCH="agent/${TASK_ID}" ;; esac
 
           # character-safe slicing, so Arabic text is never cut mid-letter
           head_chars() { python3 -c 'import sys; print(sys.stdin.read()[:int(sys.argv[1])])' "$1"; }
@@ -110,9 +117,17 @@ jobs:
               tail -c 900 /tmp/test.txt > /tmp/testtail.txt 2>/dev/null || true
             fi
             echo "tests: $TESTNOTE"
+            # hard limit: the agent never deletes data, and this is checked here
+            # rather than left to the model to respect
+            DELETED="$(git status --porcelain | awk '$1 ~ /D/ {print $2}' | head -3 | tr '\n' ' ')"
+            if [ -n "$DELETED" ]; then
+              STATUS=failed
+              SUMMARY="التعديل كان بيمسح ملفات (${DELETED})، وأنا مش بمسح ملفات. محتاج منك تأكيد قبل أي مسح."
+              echo "refused: deletes ${DELETED}"
+            else
             git add -A
             git -c core.hooksPath=/dev/null commit -q --no-verify -m "agent: ${TASK_ID}"
-            git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+            git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${TARGET_REPO}.git"
             if git -c core.hooksPath=/dev/null push -q origin "$BRANCH"; then
               STATUS=done
               git diff --stat "origin/main..${BRANCH}" > /tmp/stat.txt 2>/dev/null || true
@@ -140,7 +155,7 @@ jobs:
                 echo "دمج الـ PR ده بينشر الموقع الجديد. راجعه الأول."
               } > /tmp/prbody.md
               PR_TITLE="$(printf '%s' "$TASK_PROMPT" | one_line 60)"
-              PR_URL="$(gh pr create --draft --base main --head "$BRANCH" \
+              PR_URL="$(gh pr create --repo "$TARGET_REPO" --draft --base main --head "$BRANCH" \
                 --title "وكيل: ${PR_TITLE}" \
                 --body-file /tmp/prbody.md 2>/tmp/prerr.txt | tail -1)"
               if [ -z "$PR_URL" ]; then
@@ -150,6 +165,7 @@ jobs:
             else
               STATUS=failed
               SUMMARY="الدفع لـ GitHub فشل."
+            fi
             fi
           fi
 
@@ -174,7 +190,8 @@ jobs:
           # a dispatched task that changed nothing is a failure, not an answer
           if [ "$STATUS" = "nochange" ]; then
             STATUS=failed
-            SUMMARY="مقدرتش أنفذ الطلب، مفيش أي ملف اتغير في المشروع.\n\n$(printf '%s' "$ANSWER" | head_chars 400)"
+            TRIED="$(printf '%s' "$RAW" | one_line 110)"
+            SUMMARY="حاولت في ${TARGET_NAME} ومفيش ملف اتغير. ${TRIED}"
           fi
 
           # say plainly which model answered, when it is not the usual one
@@ -183,10 +200,10 @@ jobs:
           fi
 
           # log to the tracking issue so the relay can report back on Telegram
-          gh label create agent-log --color FFD700 --description "agent request log" >/dev/null 2>&1 || true
-          ISSUE="$(gh issue list --label agent-log --state open --json number --jq '.[0].number // empty' 2>/dev/null)"
+          gh label create agent-log --repo "$LOG_REPO" --color FFD700 --description "agent request log" >/dev/null 2>&1 || true
+          ISSUE="$(gh issue list --repo "$LOG_REPO" --label agent-log --state open --json number --jq '.[0].number // empty' 2>/dev/null)"
           if [ -z "$ISSUE" ]; then
-            gh issue create --title "سجل طلبات الوكيل" --label agent-log \
+            gh issue create --repo "$LOG_REPO" --title "سجل طلبات الوكيل" --label agent-log \
               --body "كل طلب بيتبعت من تليجرام بيتسجل هنا كتعليق. الأوامر بتتبعت من تليجرام." >/dev/null 2>&1 || true
             ISSUE="$(gh issue list --label agent-log --state open --json number --jq '.[0].number // empty' 2>/dev/null)"
           fi
@@ -194,6 +211,6 @@ jobs:
             '{status:$s,summary:$sum,pr:$pr}')"
           if [ -n "$ISSUE" ]; then
             printf '<!-- agent-task:%s -->\n%s\n' "$TASK_ID" "$PAYLOAD" > /tmp/comment.md
-            gh issue comment "$ISSUE" --body-file /tmp/comment.md >/dev/null 2>&1 || true
+            gh issue comment "$ISSUE" --repo "$LOG_REPO" --body-file /tmp/comment.md >/dev/null 2>&1 || true
           fi
           echo "status=$STATUS pr=$PR_URL issue=$ISSUE"

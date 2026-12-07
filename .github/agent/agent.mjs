@@ -10,7 +10,7 @@ const TASK = (process.env.TASK_PROMPT || "").trim();
 const ROOT = process.cwd();
 const MODEL_MAIN = "gemini-3.5-flash";
 const MODEL_LITE = "gemini-3.5-flash-lite";
-const MAX_STEPS = 26;
+const MAX_STEPS = 40;
 
 if (!KEY) { console.error("no GEMINI_API_KEY"); process.exit(41); }
 if (!TASK) { console.error("no TASK_PROMPT"); process.exit(42); }
@@ -251,6 +251,17 @@ async function runGroq() {
 
 let finalText = "";
 const contents = [{ role: "user", parts: [{ text: "الطلب:\n" + TASK }] }];
+
+// plan once with the strongest free model, then execute the plan step by step
+let PLAN = "";
+try {
+  const p = await call(MODEL_MAIN, [{ role: "user", parts: [{ text: "اعمل خطة قصيرة (٥ سطور بالكتير) لتنفيذ الطلب ده في المستودع. اذكر الملفات اللي هتلمسها والترتيب." }] }]);
+  PLAN = (p.parts || []).map((x) => x.text || "").join("").trim().slice(0, 700);
+  if (PLAN) {
+    console.log("plan: " + PLAN.replace(/\n/g, " | ").slice(0, 300));
+    contents[0].parts[0].text = "الخطة:\n" + PLAN + "\n\n" + contents[0].parts[0].text;
+  }
+} catch (e) { console.log("plan failed: " + e.message); }
 
 let strikes = 0;
 for (let step = 0; step < MAX_STEPS; step++) {
