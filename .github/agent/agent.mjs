@@ -281,6 +281,63 @@ async function runGroq() {
   return { ok: true, text: finalText };
 }
 
+// Workers AI through the relay: same Cloudflare account, same free daily
+// allowance, and it takes a real tool schema, unlike Groq's tight free tier.
+const AI_URL = process.env.AI_RELAY_URL || "";
+const AI_SECRET = process.env.AI_RELAY_SECRET || "";
+const AI_MODEL = process.env.WORKERS_AI_MODEL || "@cf/openai/gpt-oss-120b";
+
+async function workersAiChat(messages) {
+  const r = await fetch(AI_URL, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-agent-secret": AI_SECRET },
+    body: JSON.stringify({ model: AI_MODEL, input: { messages, tools: groqTools(), tool_choice: "auto", max_tokens: 1200 } }),
+  });
+  const d = await r.json().catch(() => null);
+  if (!d || !d.ok) return { error: (d && d.error) || ("relay " + r.status) };
+  const out = d.out || {};
+  const msg = out.choices && out.choices[0] && out.choices[0].message;
+  if (!msg) return { error: "empty response" };
+  return { msg };
+}
+
+// the loop that actually edits: small context, exact-text patches, hard stop
+async function runWorkersAi() {
+  if (!AI_URL || !AI_SECRET) return { ok: false, why: "relay not configured" };
+  const messages = [
+    { role: "system", content: RULES.slice(0, 1200) + "\n\n" + "انت شغال جوه المستودع وعندك أدوات. أي ملف أكبر من ٤٠٠ سطر اقراه بمدى سطور بس: read_file بـ start و lines. عدّل بـ patch_file بنص قديم بالظبط ونص جديد. ممنوع تقرا ملف كبير كله، وممنوع تبحث بكلمة قصيرة أو شائعة. بعد ٣ قراءات ابدأ اكتب. لما تخلص اكتب ملخص سطرين بالعربي." },
+    { role: "user", content: "الطلب:\n" + TASK + (MAP ? "\n\nملفات المستودع وعدد سطورها:\n" + MAP : "") },
+  ];
+  let finalText = "";
+  const seen = new Set();
+  for (let step = 0; step < 30; step++) {
+    const res = await workersAiChat(messages);
+    if (res.error) return { ok: false, why: "workers ai: " + res.error, text: finalText };
+    const msg = res.msg;
+    if (msg.content) { finalText = msg.content; console.log("[wai " + step + "] " + msg.content.slice(0, 300)); }
+    const calls = msg.tool_calls || [];
+    messages.push({ role: "assistant", content: msg.content || "", tool_calls: calls.length ? calls : undefined });
+    if (!calls.length) return { ok: true, text: finalText };
+    for (const c of calls) {
+      let args = {};
+      try { args = JSON.parse(c.function.arguments || "{}"); } catch (e) { args = {}; }
+      const sig = c.function.name + "|" + JSON.stringify(args);
+      let result;
+      if (seen.has(sig)) {
+        result = "you already ran this exact call. Use read_file with start and lines, then patch_file.";
+      } else {
+        seen.add(sig);
+        console.log("wai tool:", c.function.name, JSON.stringify(args).slice(0, 160));
+        result = String(runTool(c.function.name, args).result || "");
+      }
+      messages.push({ role: "tool", tool_call_id: c.id, content: result.slice(0, 1500) });
+    }
+    // keep the request small: drop the oldest tool round once it grows
+    if (messages.length > 13) messages.splice(2, messages.length - 13);
+  }
+  return { ok: true, text: finalText };
+}
+
 let finalText = "";
 const MAP = repoMap();
 const contents = [{ role: "user", parts: [{ text: "الطلب:\n" + TASK + (MAP ? "\n\nملفات المستودع وعدد سطورها:\n" + MAP : "") }] }];
@@ -295,6 +352,22 @@ try {
     contents[0].parts[0].text = "الخطة:\n" + PLAN + "\n\n" + contents[0].parts[0].text;
   }
 } catch (e) { console.log("plan failed: " + e.message); }
+
+// the relay route first: it is the one free model here that both takes tools
+// and has an allowance big enough for a real edit
+if (AI_URL && AI_SECRET) {
+  console.log("workers ai route: " + AI_MODEL);
+  const w = await runWorkersAi();
+  let dirty = "";
+  try { dirty = execSync("git status --porcelain", { cwd: ROOT, encoding: "utf8" }); } catch (e) { dirty = ""; }
+  if (dirty.trim()) {
+    console.log("=== final ===");
+    console.log(w.text || "(no final message)");
+    saveFinal(w.text || "عدلت الملفات، شوف الـ PR.");
+    process.exit(0);
+  }
+  console.log("workers ai changed nothing: " + (w.why || "no edits") + " — falling back to gemini/groq");
+}
 
 let strikes = 0;
 const seenCalls = new Set();
