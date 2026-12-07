@@ -47,6 +47,24 @@ const tools = [{
   ],
 }];
 
+// a small model asked to "search" will happily grep for "if" forty times. this
+// guard keeps it on distinctive text and on line ranges instead.
+const COMMON_QUERIES = new Set(["{","}","(",")","if","else","return","const","let","var","function","async","await","==","===","=",">","<","up","down","db","ok","app","test","true","false","1","0","new","Date","fetch","SELECT"]);
+
+function repoMap(limit = 60) {
+  try {
+    const files = execSync("git ls-files", { cwd: ROOT, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 }).split("\n").filter(Boolean);
+    const rows = [];
+    for (const f of files.slice(0, limit)) {
+      let n = -1;
+      try { n = readFileSync(join(ROOT, f), "utf8").split("\n").length; } catch (e) { n = -1; }
+      rows.push(n >= 0 ? f + " (" + n + " lines)" : f);
+    }
+    if (files.length > limit) rows.push("... and " + (files.length - limit) + " more files");
+    return rows.join("\n");
+  } catch (e) { return ""; }
+}
+
 function runTool(name, args) {
   try {
     if (name === "list_files") return { result: listFiles() };
@@ -93,6 +111,9 @@ function runTool(name, args) {
     if (name === "search") {
       const q = String(args.query || "");
       if (!q) return { result: "need a query" };
+      if (q.trim().length < 4 || COMMON_QUERIES.has(q.trim())) {
+        return { result: "too short or too common to be useful. Search for a distinctive name from the task (a route, a function, a constant), or use read_file with start and lines." };
+      }
       const full = safePath(String(args.path || "."));
       const quoted = "'" + q.replace(/'/g, "'\\''") + "'";
       let out = "";
@@ -250,7 +271,8 @@ async function runGroq() {
 }
 
 let finalText = "";
-const contents = [{ role: "user", parts: [{ text: "الطلب:\n" + TASK }] }];
+const MAP = repoMap();
+const contents = [{ role: "user", parts: [{ text: "الطلب:\n" + TASK + (MAP ? "\n\nملفات المستودع وعدد سطورها:\n" + MAP : "") }] }];
 
 // plan once with the strongest free model, then execute the plan step by step
 let PLAN = "";
@@ -264,6 +286,8 @@ try {
 } catch (e) { console.log("plan failed: " + e.message); }
 
 let strikes = 0;
+const seenCalls = new Set();
+let wrote = false;
 for (let step = 0; step < MAX_STEPS; step++) {
   const res = await callWithRetry(contents);
   if (res.retried) strikes++;
@@ -296,9 +320,21 @@ for (let step = 0; step < MAX_STEPS; step++) {
   const responses = calls.map((c) => {
     const name = c.functionCall.name;
     const args = c.functionCall.args || {};
+    const sig = name + "|" + JSON.stringify(args);
+    if (seenCalls.has(sig)) {
+      console.log("repeat:", name, JSON.stringify(args).slice(0, 120));
+      return { functionResponse: { name, response: { result: "you already ran this exact call and its result is above. Do not repeat it: read the lines with read_file(start, lines), then edit with patch_file." } } };
+    }
+    seenCalls.add(sig);
     console.log("tool:", name, JSON.stringify(args).slice(0, 200));
-    return { functionResponse: { name, response: runTool(name, args) } };
+    const out = runTool(name, args);
+    if (/^(patched|written|deleted)/.test(String(out.result || ""))) wrote = true;
+    return { functionResponse: { name, response: out } };
   });
+  if (!wrote && step >= 5) {
+    const last = responses[responses.length - 1].functionResponse.response;
+    last.result = String(last.result || "") + "\n\n(لسه مفيش أي تعديل. بطّل بحث: read_file بالمدى اللي فيه المكان، وبعدها patch_file بنص مميز، وبعدها اكتب ملخص سطرين.)";
+  }
   contents.push({ role: "user", parts: responses });
 }
 
